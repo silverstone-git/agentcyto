@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# OBSOLETE (2026-11-29): the gateway now mounts the host ~/.claude directly; see docs/operations.md §10.10.
+# A staged copy can't work: it shares a rotating refresh token with the host, and each side revokes the other.
 # Heal the container's Claude credentials from the host login.
 #
 # The container mounts cli-gateway/secrets/cli-state/claude/, a staged copy of

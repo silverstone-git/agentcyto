@@ -9,11 +9,17 @@ x-gateway-env: &gateway-env
   CLI_MAX_PARALLEL: ${CLI_MAX_PARALLEL:-2}
   CLI_SYSTEM_PROMPT: ${CLI_SYSTEM_PROMPT:-drop}
   GATEWAY_URL: http://gateway:4000
+  # The host login is shared (see the volume below), so its settings.json applies; it defaults to opus.
+  # Keep the plain claude-cli model on sonnet (claude-cli-opus passes --model opus, which wins).
+  ANTHROPIC_MODEL: ${CLAUDE_DEFAULT_MODEL:-sonnet}
 
 x-gateway-volumes: &gateway-volumes
   - ./gateway:/app:ro
   # Pre-staged host CLI logins (see secrets/cli-state/, chmod 700, git-ignored).
-  - ./secrets/cli-state/claude:/home/app/.claude
+  # Claude: the host's own login folder, shared rather than copied. A copy holds the same rotating refresh token,
+  # and whichever side refreshes first revokes the other (job 791 on 2026-11-29). CLAUDE_CONFIG_DIR is this folder,
+  # so the gateway's .claude.json lives in it, apart from the host's ~/.claude.json. Needs APP_UID = the host user's uid.
+  - ${CLAUDE_HOST_DIR:-${HOME}/.claude}:/home/app/.claude
   - ./secrets/cli-state/gemini:/home/app/.gemini
   - ./secrets/cli-state/muse:/home/app/.config/muse
   - ./secrets/cli-state/antigravity:/home/app/.config/antigravity
