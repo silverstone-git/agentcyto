@@ -70,6 +70,18 @@ Non-secret options are stored in `jobs.options` (JSON).
 - Every KB write and `POST /api/admin/reload` depend on `require_kb_admin` (401 `Admin sign-in required`, 503 if
   outsie is unreachable). List in `knowledge-base.md` §9.0.
 
+### Web shell API (`/tty`)
+`bff/tty_gate.py` reuses the admin sign-in but delivers the result as a **cookie**, because the terminal is a
+WebSocket and the browser WebSocket API cannot set custom headers.
+- `GET /api/tty/verify` — nginx `auth_request` target: `204` + `X-Tty-User: <email>` when the `tty_session` cookie
+  is valid, `403` otherwise (deliberately **403, not 401**, so nginx does not re-prompt the password).
+- `POST /api/tty/session` `{auth_code, code_verifier}` → outsie `/admin/session` → sets `tty_session`
+  (HttpOnly, Secure, SameSite=Strict, Path=/tty, ≤2 h). The token is never returned to JavaScript.
+- `POST /api/tty/logout` — clears the cookie.
+- `GET /api/tty/login` — the PKCE sign-in page, served publicly as `/tty-auth`.
+These need `X-Auth-User` like every other `/api/` route. Gate order, `ttyd -O` being a no-op, and the
+`X-Forwarded-User` fallback are in `operations.md` §10.11.
+
 ### Session API
 `GET/POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, and
 `POST /api/sessions/{id}/autoname` — sends the first ≤4 messages to the `light` alias

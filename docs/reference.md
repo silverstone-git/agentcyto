@@ -36,6 +36,9 @@ POST http://127.0.0.1:8890/api/kb/ingest              (KB: ingest all .md files,
 GET  http://127.0.0.1:8890/api/admin/auth-config       (admin: Supabase URL for Google sign-in, proxied from outsie)
 POST http://127.0.0.1:8890/api/admin/session           (admin: {auth_code, code_verifier} → 2-hour admin token via outsie)
 GET  http://127.0.0.1:8890/api/admin/whoami            (admin: checks X-Admin-Token)
+GET  http://127.0.0.1:8890/api/tty/verify              (web shell nginx auth_request: 204 + X-Tty-User, else 403)
+POST http://127.0.0.1:8890/api/tty/session             (web shell: {auth_code, code_verifier} → HttpOnly tty_session cookie)
+GET  http://127.0.0.1:8890/api/tty/login               (web shell sign-in page; served publicly as /tty-auth)
 GET  http://127.0.0.1:8890/api/kb/documents           (KB: list documents)
 GET  http://127.0.0.1:8890/api/kb/search?q=…          (KB: FTS5 full-text search)
 GET  http://127.0.0.1:8890/api/kb/equations           (KB: list equations)
@@ -45,6 +48,8 @@ GET  https://t.aryan.cfd/agentcyto/api/health        (live, basic auth)
 POST https://t.aryan.cfd/agentcyto/api/v1/chat/completions  (OpenAI-compatible; Authorization: Bearer <LITELLM_MASTER_KEY>)
 GET  https://t.aryan.cfd/agentcyto/api/v1/models     (OpenAI-compatible model list; same bearer auth)
 POST https://t.aryan.cfd/agentcyto/api/retrieve      (KB retrieval for outstagram; Bearer <RETRIEVE_API_KEY|LITELLM_MASTER_KEY>; needs nginx auth_basic off)
+GET  https://t.aryan.cfd/tty                         (web shell: basic auth user `tty` + outsie Google → ttyd → bash as ubuntu)
+GET  https://t.aryan.cfd/tty-auth                    (web shell sign-in page; same password, then Google)
 ```
 
 ### Critical file paths
@@ -57,6 +62,7 @@ POST https://t.aryan.cfd/agentcyto/api/retrieve      (KB retrieval for outstagra
 /home/ubuntu/cyto/agentcyto/agentcyto/bff/db.py
 /home/ubuntu/cyto/agentcyto/agentcyto/bff/kb.py    (KB ingestion pipeline)
 /home/ubuntu/cyto/agentcyto/agentcyto/bff/admin_gate.py  (KB admin gate: outsie sign-in + token check)
+/home/ubuntu/cyto/agentcyto/agentcyto/bff/tty_gate.py    (web shell gate: outsie sign-in as an HttpOnly cookie)
 /home/ubuntu/cyto/agentcyto/agentcyto/bff/modes.yaml
 /home/ubuntu/cyto/agentcyto/agentcyto/state/agentcyto.db
 /home/ubuntu/cyto/agentcyto/agentcyto/ui/
@@ -66,6 +72,8 @@ POST https://t.aryan.cfd/agentcyto/api/retrieve      (KB retrieval for outstagra
 /home/ubuntu/cyto/agentcyto/cli-gateway/gateway/cli_provider.py
 /etc/nginx/sites-available/t.aryan.cfd               (route live)
 /etc/nginx/.htpasswd-agentcyto                       (generated from AUTHKEY)
+/etc/nginx/.htpasswd-tty                             (web shell password; separate from .htpasswd-agentcyto)
+/etc/systemd/system/ttyd.service                     (ttyd on 127.0.0.1:7681, base path /tty, fail-closed -H)
 ```
 
 ### One-line health check

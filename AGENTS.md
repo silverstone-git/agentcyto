@@ -51,6 +51,11 @@ must never be forgotten, the current status and the repository map; everything e
   checked against outsie `GET /admin/whoami` (`bff/admin_gate.py`, fails closed). The old `apple` password is gone.
   `repo/` is mounted read-write and must stay writable by `APP_UID` (1001). Details: `docs/knowledge-base.md` §9.0,
   `docs/secrets-and-security.md` §12.
+- **Web shell at `https://t.aryan.cfd/tty`** (2026-12-01): `ttyd` on `127.0.0.1:7681` (`bash -l` as `ubuntu`)
+  behind **two** gates — a long bcrypt password (`/etc/nginx/.htpasswd-tty`, basic-auth user `tty`) and an outsie
+  Google session in an HttpOnly cookie (`bff/tty_gate.py`). ttyd `-O` is a no-op on this build, so nginx enforces
+  the Origin check instead. Runbook: `docs/operations.md` §10.11. Browser SSH-key auth is impossible (no browser
+  can sign an SSH challenge); rationale in `~/web-ssh-hitthegroundrunning.txt`.
 - **Knowledge Base (KB)**: SQLite-only (`kb_*` tables + FTS5) compiled from `repo/<skill>/` (one folder per subject: physics, history, ...) by `kb.py`; see `docs/knowledge-base.md` §9.0. Current verified totals: 13 documents, 103,039 nodes, 27,375 equations, 1,452 symbols (an earlier parser bug had dropped one-line `$$…$$` equations; fixed 2026-11-22 — see `docs/knowledge-base.md` §9.7). Attached KB docs are searched per chat turn (FTS5/bm25) and injected into the prompt; admin editing lives on a separate page gated by outsie Google sign-in (`bff/admin_gate.py`).
 - Git repository initialised with a baseline commit; no secret files tracked.
 
@@ -87,6 +92,7 @@ must never be forgotten, the current status and the repository map; everything e
 │   │   ├── retrieval.py          # per-turn retrieval: outline → LLM plan → FTS search → expand → LLM rerank
 │   │   ├── websearch.py          # Brave search, SSRF-safe fetch, Wikipedia/HTML extraction
 │   │   ├── admin_gate.py         # KB admin gate: outsie Google sign-in proxy + X-Admin-Token check
+│   │   ├── tty_gate.py           # /tty web shell gate: outsie Google sign-in as an HttpOnly cookie
 │   │   ├── modes.yaml            # mode → alias mapping, budget, price estimates
 │   │   ├── requirements.txt
 │   │   └── Dockerfile            # uid 1001, serves UI from /app/ui

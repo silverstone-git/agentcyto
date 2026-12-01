@@ -30,6 +30,7 @@ from retrieval import Retriever
 import byok
 import websearch
 import admin_gate
+import tty_gate
 from admin_gate import require_kb_admin
 
 KB_SOURCE_DIR = os.environ.get("KB_SOURCE_DIR", "/kb-source")
@@ -1121,6 +1122,32 @@ async def admin_session(req: AdminSessionRequest):
 @app.get("/api/admin/whoami")
 async def admin_whoami(admin: str = Depends(require_kb_admin)):
     return {"admin": admin}
+
+
+# --------------------------------------------------------------------------- #
+# Web shell (/tty): not a ttyd login. nginx holds the long password, this holds
+# the Google identity as an HttpOnly cookie (see tty_gate.py for the why).
+# --------------------------------------------------------------------------- #
+
+@app.get("/api/tty/verify")
+async def tty_verify(request: Request):
+    """nginx auth_request target. 403 (not 401) so it cannot shadow basic auth."""
+    return await tty_gate.verify(request)
+
+
+@app.post("/api/tty/session")
+async def tty_session(req: AdminSessionRequest):
+    return await tty_gate.session(req.auth_code, req.code_verifier)
+
+
+@app.post("/api/tty/logout")
+async def tty_logout():
+    return tty_gate.logout()
+
+
+@app.get("/api/tty/login")
+async def tty_login_page():
+    return await tty_gate.login_page()
 
 
 @app.get("/api/kb/ingestions")

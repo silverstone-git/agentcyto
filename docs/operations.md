@@ -141,6 +141,32 @@ copy can also revoke the host's login.
 If the host login itself expires, log in again on the host (`claude`, then `/login`). For a credential that
 nothing else can revoke, put a long-lived token from `scripts/login.sh claude` in `CLAUDE_CODE_OAUTH_TOKEN`.
 
+### 10.11 Web shell (ttyd at `/tty`)
+
+A browser terminal at `https://t.aryan.cfd/tty`, `bash -l` as `ubuntu`, behind **two** gates: a long bcrypt
+password in `/etc/nginx/.htpasswd-tty` (nginx basic auth, user `tty`) and an outsie Google session held in an
+HttpOnly cookie (`tty_session`, `Path=/tty`, `SameSite=Strict`, 2 h) validated by `bff/tty_gate.py`. nginx maps a
+**403** (no Google session) to `302 /tty-auth` but leaves **401** as the password prompt, so the two gates cannot
+shadow each other. ttyd itself is bound to `127.0.0.1:7681` with `-b /tty -W -m 1 -H X-Forwarded-User`; `-H` makes
+it fail closed, so a request that did not come through nginx is refused (407).
+
+Facts worth keeping:
+
+- **`ttyd -O` / `--check-origin` is a no-op on this build** (Ubuntu ttyd 1.7.4): a foreign `Origin` still gets
+  `101` and a live socket, and nothing is logged. nginx enforces Origin instead (`map $http_origin $tty_origin_ok`
+  → `return 444`). Never treat `-O` as the control.
+- `ttyd -H` requires a **non-empty** header (`check_auth` → `lws_hdr_custom_copy(...) > 0`), hence the
+  `$tty_fwd_user` map falling back to `$remote_user`; an empty value would 407 only *after* a successful login.
+- The BFF rejects any `/api/` request without `X-Auth-User` (`REQUIRE_AUTH_HEADER=1`), so the new locations send
+  it. That value is not an identity — identity comes from the cookie via outsie `/admin/whoami`.
+- Revoking a person = remove the email from `OUTSIE_ADMIN_EMAILS`; effective within `admin_gate.CACHE_SECONDS`
+  (60 s), no deploy. Rotating the password = `htpasswd -B /etc/nginx/.htpasswd-tty tty` + reload.
+- Stop the shell with `sudo systemctl stop ttyd`. BFF edits need `docker compose build bff && up -d bff`; no
+  frontend build, the sign-in page is HTML served by the BFF.
+- The shell is effectively root: `ubuntu` is in `sudo` and `docker`.
+
+Background and the full design rationale: `~/web-ssh-hitthegroundrunning.txt` on the host.
+
 ---
 
 ---
