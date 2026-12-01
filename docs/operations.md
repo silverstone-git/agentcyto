@@ -164,6 +164,10 @@ Facts worth keeping:
 - Stop the shell with `sudo systemctl stop ttyd`. BFF edits need `docker compose build bff && up -d bff`; no
   frontend build, the sign-in page is HTML served by the BFF.
 - The shell is effectively root: `ubuntu` is in `sudo` and `docker`.
+- The child is `/usr/local/bin/ttyd-shell`, not `bash` directly: it runs `bash -l`, then prints a
+  "session ended / you may close this tab now" screen and `exec sleep`s. ttyd keeps the WebSocket open while the
+  child lives, which is why the notice stays on screen instead of the terminal freezing silently; on disconnect
+  ttyd sends `SIGHUP` to the child (`LWS_CALLBACK_CLOSED`), so the sleep dies with the tab and nothing leaks.
 
 Background and the full design rationale: `~/web-ssh-hitthegroundrunning.txt` on the host.
 
