@@ -15,6 +15,8 @@ must never be forgotten, the current status and the repository map; everything e
 - When adding a new BFF Python module, add it to the explicit `COPY` list in `agentcyto/bff/Dockerfile`, or the container crash-loops on import.
 - Keep the gateway bound to `127.0.0.1:4000`. Public exposure is only through the future BFF + nginx route.
 - Preserve per-conversation workspace isolation. Agent models must never share a working directory.
+- **Commit straight to `main` and push** (user, 2026-12-01). No feature branches or PRs here: `main` is what the
+  box runs. Bold changes are fine (nothing is on the Play Store yet); still validate as above before pushing.
 
 **Don't**
 - Don't paste API keys, OAuth tokens, htpasswd hashes, or master keys into chat, logs, commits, or docs.
@@ -190,6 +192,9 @@ Other documents: `MASTER_PLAN.md` (roadmap), `TODO.md` (live checklist), `cli-ga
 - [ ] Phase 6 — ops, backups, drills
 
 **Knowledge Base (complete):** SQLite-only KB with FTS5 search over `repo/physics/` (13 docs, 103,039 nodes, 27,375 equations, 1,452 symbols). Full web-page control via KB API endpoints and the admin page. LLM enrichment stage implemented but not yet scheduled.
+**Next content (2026-12-01):** NCERT school books (classes 6–12) as skills `ncert-science`, `ncert-maths`,
+`ncert-physics`, … : PDFs are prepared on the user's laptop (`outstagram-workspace/ncert/`), converted with Chandra
+OCR to one `.md` per book, then uploaded per skill through the KB admin. See `TODO.md` → Content.
 
 When implementing a later phase, update this file and the relevant `docs/` page in the same change: new services, ports, env keys, routes, data stores, and verification commands belong here.
 

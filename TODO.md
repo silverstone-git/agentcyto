@@ -16,6 +16,23 @@ basic-auth nginx route at `/agentcyto/`. Git is initialised. P0 provider drills
 
 **Constraints that apply to every task:** never print secret values; invoke scripts with `bash cli-gateway/scripts/...`; keep the gateway on `127.0.0.1:4000`; preserve per-conversation agent workspace isolation; update `AGENTS.md`, `MASTER_PLAN.md`, and this file in the same change that alters architecture, ports, env keys, routes, or verification commands.
 
+**Update 2026-12-01:** `main` (deployed on the box) holds everything outsie needs: `/api/retrieve` with
+`max_passages`/`context_chars` (paid plans get 12/16 passages), KB skills, KB admin behind outsie Google sign-in.
+Work here is committed straight to `main` (no PRs, user's rule).
+
+## Content (next)
+
+- [ ] **NCERT school books as KB skills** (for the school-level subjects coming to the app): the user converts the
+      PDFs from `outstagram-workspace/ncert/pdfs/<skill>/` with Chandra OCR, then uploads each folder's `.md` files
+      as a skill (`ncert-science`, `ncert-maths`, `ncert-physics`, `ncert-chemistry`, `ncert-biology`,
+      `ncert-social-science`, `ncert-history`, `ncert-geography`, `ncert-polity`, `ncert-economics`) and ingests.
+      Check: `GET /api/kb/skills` lists them with document counts; a `/api/retrieve` call scoped to one skill returns
+      cited passages from the right class.
+- [ ] Retrieval for school students: the audience differs from the grad-level physics books; consider letting
+      outsie pass the class/level so `/api/retrieve` prefers the matching book.
+- [ ] (Languages, outsie side) the tutor will answer in the student's chosen language (Hinglish first); retrieval
+      stays English, so no KB change is needed for that.
+
 ---
 
 ## Done — Phases 0 and 1
