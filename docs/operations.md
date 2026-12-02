@@ -138,6 +138,11 @@ token, and whichever side refreshes first revokes the other's (claude answered 4
 / *"OAuth session expired and could not be refreshed"*). The timer was removed; don't reinstall it, as a
 copy can also revoke the host's login.
 
+**Never start the gateway with `sudo docker compose …`:** with `HOME=/root` the default mount is `/root/.claude`,
+which Docker creates empty, and every Claude model answers 401 *"Not logged in"* (happened 2026-12-01).
+`cli-gateway/.env` now pins `CLAUDE_HOST_DIR=/home/ubuntu/.claude`. Check with
+`docker inspect cli-gateway-gateway-1 --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep claude`.
+
 If the host login itself expires, log in again on the host (`claude`, then `/login`). For a credential that
 nothing else can revoke, put a long-lived token from `scripts/login.sh claude` in `CLAUDE_CODE_OAUTH_TOKEN`.
 

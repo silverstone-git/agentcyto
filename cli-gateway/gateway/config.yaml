@@ -99,24 +99,30 @@ router_settings:
   allowed_fails: 1
   cooldown_time: 60
   fallbacks:
+    # Ordered by smoke test 2026-12-02 (scripts/smoke.sh --no-fallback): working models first,
+    # quota-limited ones last (Gemini: daily free tier; agy: weekly quota). Muse CLI and the Meta
+    # API (muse-spark*) answer 402 "Billing verification failed", so they are in no chain until
+    # billing is fixed; they stay selectable directly.
     # Mode aliases.
-    - {"heavy": ["muse-spark", "nemotron-ultra", "claude-cli", "muse-cli", "nemotron-super", "gemini-flash", "agy-cli", "gemini-flash-lite", "nemotron-lightning"]}
-    - {"heavy-tool": ["muse-spark", "nemotron-super", "gemini-flash", "gemini-flash-lite", "nemotron-bolt"]}
-    - {"light": ["gemini-flash-lite", "gemini-flash", "nemotron-super", "muse-cli", "claude-cli"]}
-    - {"light-tool": ["gemini-flash-lite", "gemini-flash", "nemotron-super", "nemotron-bolt"]}
+    - {"heavy": ["claude-cli", "nemotron-ultra", "nemotron-super", "gemini-flash", "agy-cli", "nemotron-lightning"]}
+    - {"heavy-tool": ["nemotron-super", "nemotron-lightning", "gemini-flash", "gemini-flash-lite", "nemotron-bolt"]}
+    - {"light": ["nemotron-super", "gemini-flash-lite", "gemini-flash", "claude-cli"]}
+    - {"light-tool": ["nemotron-super", "gemini-flash-lite", "gemini-flash", "nemotron-bolt"]}
     # Concrete chat aliases.
-    - {"claude-cli": ["agy-cli", "muse-cli", "nemotron-super"]}
-    - {"claude-cli-opus": ["claude-cli", "muse-spark", "nemotron-ultra"]}
-    - {"agy-cli": ["muse-cli", "nemotron-super", "gemini-flash"]}
-    - {"muse-cli": ["nemotron-super", "gemini-flash"]}
-    - {"nemotron-ultra": ["nemotron-super", "gemini-flash"]}
-    - {"nemotron-super": ["gemini-flash", "nemotron-bolt", "nemotron-lightning"]}
-    - {"nemotron-bolt": ["gemini-flash-lite", "nemotron-lightning"]}
-    - {"nemotron-lightning": ["gemini-flash-lite"]}
+    - {"claude-cli": ["nemotron-ultra", "nemotron-super", "gemini-flash", "agy-cli"]}
+    - {"claude-cli-opus": ["claude-cli", "nemotron-ultra", "nemotron-super"]}
+    - {"agy-cli": ["claude-cli", "nemotron-super", "gemini-flash"]}
+    - {"muse-cli": ["claude-cli", "nemotron-super", "gemini-flash"]}
+    - {"muse-cli-wonder": ["claude-cli", "nemotron-super"]}
+    - {"muse-cli-ember": ["claude-cli", "nemotron-super"]}
+    - {"nemotron-ultra": ["nemotron-super", "claude-cli", "gemini-flash"]}
+    - {"nemotron-super": ["nemotron-ultra", "nemotron-lightning", "gemini-flash"]}
+    - {"nemotron-bolt": ["nemotron-lightning", "gemini-flash-lite"]}
+    - {"nemotron-lightning": ["nemotron-bolt", "gemini-flash-lite"]}
     - {"gemini-flash": ["nemotron-super", "gemini-flash-lite"]}
-    - {"gemini-flash-lite": ["nemotron-lightning"]}
-    - {"muse-spark": ["muse-spark-cheap", "nemotron-ultra", "nemotron-super"]}
-    - {"muse-spark-cheap": ["nemotron-super"]}
+    - {"gemini-flash-lite": ["nemotron-lightning", "nemotron-bolt"]}
+    - {"muse-spark": ["claude-cli-opus", "nemotron-ultra", "nemotron-super"]}
+    - {"muse-spark-cheap": ["nemotron-super", "claude-cli"]}
     # Agent models intentionally have NO fallback: never hand a half-finished
     # edit to a different model. They are explicit choices in the UI.
 

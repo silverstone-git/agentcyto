@@ -12,10 +12,17 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `muse-spark` → `nemotron-ultra` → `claude-cli` → `muse-cli` → `nemotron-super` → `gemini-flash` → `agy-cli` → `gemini-flash-lite` → `nemotron-lightning` |
-| `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `muse-spark` → `nemotron-super` → `gemini-flash` → `gemini-flash-lite` → `nemotron-bolt` |
-| `light` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `gemini-flash-lite` → `gemini-flash` → `nemotron-super` → `muse-cli` → `claude-cli` |
-| `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `gemini-flash-lite` → `gemini-flash` → `nemotron-super` → `nemotron-bolt` |
+| `heavy` | `cli/claude@opus` | `claude-cli` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` → `agy-cli` → `nemotron-lightning` |
+| `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `gemini-flash-lite` → `nemotron-bolt` |
+| `light` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `gemini-flash` → `claude-cli` |
+| `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `gemini-flash` → `nemotron-bolt` |
+
+**Chain policy (re-ordered 2026-12-02 from `scripts/smoke.sh --no-fallback`):** models that answer go first;
+quota-limited ones go last (Gemini free tier is per day: 20 req/day for flash, 500 for flash-lite, both keys;
+agy has a weekly quota). Models that fail for billing (Muse CLI and the Meta API `muse-spark*`: 402 *"Billing
+verification failed"*) are in **no** chain until billing is fixed; they stay selectable directly and their own
+chains point at working models. Re-run `smoke.sh --no-fallback` (tests each model on its own, with
+`disable_fallbacks`) before re-ordering; plain `smoke.sh` shows who answered after fallbacks (`via`).
 
 Fallbacks fire on errors mapped to 401/429/5xx by the provider or by `cli_provider._status_for()`. Router settings: `num_retries: 2`, `allowed_fails: 1`, `cooldown_time: 60`.
 
