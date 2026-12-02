@@ -251,6 +251,11 @@ class Retriever:
 
     def search(self, match: str, doc_ids: list[str], limit: int,
                within: Heading | None = None) -> list[dict]:
+        if not within and len(doc_ids) > 1:
+            try:
+                return self.kdb.kb_search_fts_multi(match, doc_ids, limit)
+            except sqlite3.Error:
+                return []
         out: list[dict] = []
         for d in ([within.doc_id] if within else doc_ids):
             try:

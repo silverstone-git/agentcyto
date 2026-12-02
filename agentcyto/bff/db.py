@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS kb_nodes (
   FOREIGN KEY (parent_id) REFERENCES kb_nodes(id)
 );
 CREATE INDEX IF NOT EXISTS idx_kb_nodes_doc ON kb_nodes(document_id);
+CREATE INDEX IF NOT EXISTS idx_kb_nodes_doc_ord ON kb_nodes(document_id, ordinal);
 CREATE INDEX IF NOT EXISTS idx_kb_nodes_parent ON kb_nodes(parent_id);
 CREATE INDEX IF NOT EXISTS idx_kb_nodes_type ON kb_nodes(type);
 CREATE INDEX IF NOT EXISTS idx_kb_nodes_label ON kb_nodes(label);
@@ -701,6 +702,22 @@ class DB:
         params.append(limit)
         with self.conn() as c:
             rows = c.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def kb_search_fts_multi(self, query: str, doc_ids: list[str], limit: int = 50) -> list[dict]:
+        """Top `limit` hits per document in one FTS pass (same results as calling
+        kb_search_fts once per doc: bm25 statistics are index-wide). MATERIALIZED
+        keeps bm25() inside the FTS query, where it is allowed."""
+        if not doc_ids:
+            return []
+        marks = ",".join("?" * len(doc_ids))
+        sql = ("WITH m AS MATERIALIZED (SELECT n.*, bm25(kb_node_fts, 0.0, 1.0, 0.5) AS rank, "
+               "f.title AS breadcrumb FROM kb_node_fts f JOIN kb_nodes n ON n.id=f.node_id "
+               f"WHERE kb_node_fts MATCH ? AND n.document_id IN ({marks})) "
+               "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY rank) AS rn "
+               "FROM m) WHERE rn <= ? ORDER BY rank")
+        with self.conn() as c:
+            rows = c.execute(sql, (query, *doc_ids, limit)).fetchall()
         return [dict(r) for r in rows]
 
     def kb_search_symbols(self, query: str, limit: int = 50,
