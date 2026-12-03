@@ -7,7 +7,7 @@ passages into the fused ranking (+5 points hit@1, +9 hit@3 on the 142-question t
   # generate for documents that have no enrichment yet (resumable; run inside the bff container or locally)
   python agentcyto/scripts/kb_enrich.py run [--docs id,id | --skills physics] [--model gemini-flash-lite] [--conc 3]
   # import rows produced elsewhere (same schema, or retrieval_lab's enrich.db `sec` table)
-  python agentcyto/scripts/kb_enrich.py import path/to/enrich.db
+  python agentcyto/scripts/kb_enrich.py import path/to/enrich.db [--map old_doc_id=new_doc_id ...]
   python agentcyto/scripts/kb_enrich.py status
 
 Env: AGENCYTO_DB (default agentcyto/state/agentcyto.db), GATEWAY_URL + LITELLM_MASTER_KEY for `run`.
@@ -121,7 +121,7 @@ def run(db: DB, docs: list[str], model: str, conc: int) -> None:
     print(f"finished: {n[0]} enriched, {failed[0]} failed (re-run to retry)")
 
 
-def import_db(db: DB, path: str) -> None:
+def import_db(db: DB, path: str, doc_map: dict[str, str] | None = None) -> None:
     src = sqlite3.connect(path)
     src.row_factory = sqlite3.Row
     tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -131,6 +131,11 @@ def import_db(db: DB, path: str) -> None:
         rows = [{"id": r["id"], "document_id": r["doc"], "ordinal": r["ordinal"], "own_end": r["own_end"],
                  "level": r["level"], "crumb": r["crumb"], "kind": r["kind"], "data": r["data"]}
                 for r in src.execute("SELECT * FROM sec")]
+    for r in rows:  # same file ingested under another document id (e.g. another skill folder or file name)
+        new = (doc_map or {}).get(r["document_id"])
+        if new:
+            r["id"] = new + r["id"][len(r["document_id"]):]
+            r["document_id"] = new
     with db.conn() as c:
         live = {(r[0], r[1]) for r in c.execute("SELECT id, ordinal FROM kb_nodes WHERE type IN ('chapter','section',"
                                                 "'subsection','subsubsection')")}
@@ -151,10 +156,11 @@ def main():
     ap.add_argument("--skills", default="")
     ap.add_argument("--model", default="gemini-flash-lite")
     ap.add_argument("--conc", type=int, default=3)
+    ap.add_argument("--map", action="append", default=[], help="import: old_doc_id=new_doc_id (repeatable)")
     a = ap.parse_args()
     db = DB(os.environ["AGENCYTO_DB"])
     if a.cmd == "import":
-        import_db(db, a.path)
+        import_db(db, a.path, dict(m.split("=", 1) for m in a.map))
     elif a.cmd == "status":
         counts = db.kb_enrich_counts()
         for d in db.kb_list_documents():
