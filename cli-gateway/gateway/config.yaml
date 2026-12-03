@@ -9,9 +9,9 @@ model_list:
     litellm_params:
       model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
       api_key: os.environ/NVIDIA_NIM_API_KEY
-  - model_name: light
+  - model_name: light        # 2026-12-03: was nemotron-lightning (reasons ~2.5k tokens, 37 s for a tiny JSON reply)
     litellm_params:
-      model: nvidia_nim/nvidia/nemotron-3.5-lightning-30b-a3b
+      model: nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b
       api_key: os.environ/NVIDIA_NIM_API_KEY
   - model_name: light-tool
     litellm_params:
@@ -99,14 +99,19 @@ router_settings:
   allowed_fails: 1
   cooldown_time: 60
   fallbacks:
+    # 2026-12-03 (JSON probe with disable_fallbacks): claude-cli 4 s, nemotron-bolt 2-3 s (no reasoning),
+    # nemotron-super 8 s, gemini-flash-lite 15 s, nemotron-ultra 22 s, nemotron-lightning 37 s (2.5k reasoning
+    # tokens); gemini-flash 503, agy-cli 429 after 38 s (quota), Meta/Muse 402. So: fast utility models never fall
+    # back to nemotron-lightning (it turned "bolt" calls into empty reasoning-only replies), and the slow-failing
+    # agy-cli is last in heavy.
     # Ordered by smoke test 2026-12-02 (scripts/smoke.sh --no-fallback): working models first,
     # quota-limited ones last (Gemini: daily free tier; agy: weekly quota). Muse CLI and the Meta
     # API (muse-spark*) answer 402 "Billing verification failed", so they are in no chain until
     # billing is fixed; they stay selectable directly.
     # Mode aliases.
-    - {"heavy": ["claude-cli", "nemotron-ultra", "nemotron-super", "gemini-flash", "agy-cli", "nemotron-lightning"]}
+    - {"heavy": ["claude-cli", "nemotron-ultra", "nemotron-super", "gemini-flash", "nemotron-lightning", "agy-cli"]}
     - {"heavy-tool": ["nemotron-super", "nemotron-lightning", "gemini-flash", "gemini-flash-lite", "nemotron-bolt"]}
-    - {"light": ["nemotron-super", "gemini-flash-lite", "gemini-flash", "claude-cli"]}
+    - {"light": ["gemini-flash-lite", "nemotron-bolt", "claude-cli"]}
     - {"light-tool": ["nemotron-super", "gemini-flash-lite", "gemini-flash", "nemotron-bolt"]}
     # Concrete chat aliases.
     - {"claude-cli": ["nemotron-ultra", "nemotron-super", "gemini-flash", "agy-cli"]}
@@ -117,10 +122,10 @@ router_settings:
     - {"muse-cli-ember": ["claude-cli", "nemotron-super"]}
     - {"nemotron-ultra": ["nemotron-super", "claude-cli", "gemini-flash"]}
     - {"nemotron-super": ["nemotron-ultra", "nemotron-lightning", "gemini-flash"]}
-    - {"nemotron-bolt": ["nemotron-lightning", "gemini-flash-lite"]}
+    - {"nemotron-bolt": ["gemini-flash-lite", "nemotron-super"]}
     - {"nemotron-lightning": ["nemotron-bolt", "gemini-flash-lite"]}
     - {"gemini-flash": ["nemotron-super", "gemini-flash-lite"]}
-    - {"gemini-flash-lite": ["nemotron-lightning", "nemotron-bolt"]}
+    - {"gemini-flash-lite": ["nemotron-bolt", "nemotron-super"]}
     - {"muse-spark": ["claude-cli-opus", "nemotron-ultra", "nemotron-super"]}
     - {"muse-spark-cheap": ["nemotron-super", "claude-cli"]}
     # Agent models intentionally have NO fallback: never hand a half-finished
