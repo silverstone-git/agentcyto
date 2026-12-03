@@ -632,8 +632,39 @@ class KB:
             "error": error,
         }
 
-    @staticmethod
-    def _pretty_stem(path: Path) -> str:
+    _SMALL = {"and", "of", "the", "in", "at", "for", "to", "since"}
+
+    @classmethod
+    def _ncert_title(cls, stem: str) -> str | None:
+        """ncert_class12_physics_part1 -> "NCERT Physics, Class 12 (Part 1)";
+        ncert_class12_biology_ch02_human_reproduction -> "NCERT Biology, Class 12 · Ch. 2 Human Reproduction"."""
+        m = re.fullmatch(r"ncert_class(\d{1,2})_(.+)", stem, re.I)
+        if not m:
+            return None
+        cls_no, rest = int(m.group(1)), m.group(2).lower()
+        chapter = ""
+        cm = re.search(r"_ch(\d+)_(.+)$", rest)
+        if cm:
+            chapter = f" · Ch. {int(cm.group(1))} " + cls._words(cm.group(2))
+            rest = rest[:cm.start()]
+        part = ""
+        pm = re.search(r"_part(\d+)$", rest) or re.search(r"_(\d)$", rest)
+        if pm:
+            part = f" (Part {pm.group(1)})"
+            rest = rest[:pm.start()]
+        name = cls._words(rest).replace("Maths", "Mathematics")
+        return f"NCERT {name}, Class {cls_no}{part}{chapter}"
+
+    @classmethod
+    def _words(cls, s: str) -> str:
+        ws = s.replace("-", "_").split("_")
+        return " ".join(w if i and w in cls._SMALL else w.capitalize() for i, w in enumerate(ws) if w)
+
+    @classmethod
+    def _pretty_stem(cls, path: Path) -> str:
+        nc = cls._ncert_title(path.stem)
+        if nc:
+            return nc
         words = re.sub(r"[_\-]+", " ", path.stem).split()
         out = []
         for w in words:
@@ -645,7 +676,7 @@ class KB:
         """Prefer the book's own heading, but fall back to the file name when the
         heading is generic ('Feynman', 'The Feynman') or already used by another document."""
         pretty = self._pretty_stem(path)
-        if not heading:
+        if not heading or self._ncert_title(path.stem):  # NCERT headings are "PHYSICS", "CONTENTS", ...
             return pretty
         h = re.sub(r"[*_]", "", heading).strip()
         used = {d.get("title") for d in self.db.kb_list_documents() if d.get("id") != doc_id}
