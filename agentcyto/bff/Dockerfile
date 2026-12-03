@@ -14,7 +14,8 @@ WORKDIR /app
 COPY bff/requirements.txt ./
 RUN pip install -r requirements.txt
 
-COPY bff/app.py bff/db.py bff/kb.py bff/byok.py bff/retrieval.py bff/websearch.py bff/admin_gate.py bff/tty_gate.py bff/modes.yaml ./
+COPY bff/app.py bff/db.py bff/kb.py bff/byok.py bff/retrieval.py bff/websearch.py bff/handouts.py bff/admin_gate.py bff/tty_gate.py bff/modes.yaml ./
+COPY scripts/kb_enrich.py ./scripts/
 COPY ui/ ./ui/
 
 RUN useradd --create-home --uid "${APP_UID}" app \

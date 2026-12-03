@@ -253,3 +253,40 @@ order (setup → radial equation → series → quantisation → $E_n$) in ~5–
 similar picks but takes 60 s+ per call (thinking), so it is not the default.
 
 No shell command and no embeddings are involved. Retrieval failures never fail the job.
+
+### 9.9 Ranking profiles, priors, section voting and enrichment (2026-12-03)
+
+`kb_round` (retrieval.py) now weights every fused hit by a **node prior** and a **profile**:
+
+- **Profiles** (`cfg["profile"]`): `answer` (chat / tutor: precision) and `topic` (question generation,
+  handouts: equations ×1.3, worked examples ×1.1). `POST /api/retrieve` takes `profile`; when omitted it is
+  guessed from the query (`guess_profile`: "Key concepts / Key results … for …" → `topic`), so Outstagram's
+  `exam_ai.generate` and `forge/gen` get `topic` without changes. Chat always uses `answer`.
+- **Priors**: figure captions ×0.3, end-of-chapter problems/exercises ×0.35 (`answer`) — they matched the
+  words but rarely answer anything.
+- **Question terms always vote** (AND of 5, AND of 3, OR), also when the planner wrote queries.
+- **Section voting**: passages share 0.25 × `section_vote` of their section's total score, so a section hit by
+  many searches outranks a lone stray paragraph.
+- **Enrichment** (`kb_section_enrich` + `kb_section_enrich_fts`): per heading, a fast model's summary, keywords
+  and synonyms, named results and likely student questions. The top 5 matching sections each add their best
+  passages and opening passages (weight `enrich` = 0.5). Rows are keyed by heading id + ordinal: after a
+  re-ingest that moves a heading its row is ignored until regenerated. Generate / import / inspect:
+  `python scripts/kb_enrich.py run|import <db>|status` (in the container: `docker compose exec bff python
+  scripts/kb_enrich.py ...`; `run` needs `--conc 3` or the gateway rate-limits, and ~4,500 calls for 14 books).
+
+Measured in `retrieval_lab` (outside git):
+
+| Set | Metric | before | after |
+|---|---|---|---|
+| 142 textbook questions, lexical | hit@1 / hit@3 / hit@8 | .514 / .711 / .894 | .599 / .817 / .937 |
+| 32 real past-paper questions, LLM on (graded) | right passage in top 3 / nDCG@5 | .44 / .588 | .53 / .609 |
+| 8 topic prompts (generator templates), LLM on | mean grade@5 (0-2) | 1.78 | 1.80 |
+
+Real exam questions (long word problems) need the LLM planner: lexical-only gets the right passage into the
+top 3 for only 12–16% of them (vs 44–53% with the LLM). Keep `llm` on for tutor use.
+
+**Gateway note (2026-12):** `gemini-flash-lite` now reasons (~3k tokens) before answering: plan ≈ 11 s,
+rerank ≈ 4 s, ~20 s per query end to end. `nemotron-bolt` is as fast when it works but its alias sometimes
+lands on a reasoning model and returns nothing; `light`, `gemini-flash` (→ nemotron-super) and
+`muse-spark-cheap` are slower or fail. Under 4 concurrent queries the gateway rate-limits and ~25% of LLM
+steps time out (retrieval then falls back to lexical ranking).

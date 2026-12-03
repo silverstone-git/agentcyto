@@ -16,18 +16,20 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from db import DB, clear_gateway_sessions
 from kb import get_kb, KB, KB_DEFAULT_SKILL, INGEST_PROGRESS, skill_slug, skill_title, _doc_id_from_path
-from retrieval import Retriever
+from retrieval import Retriever, guess_profile
 import byok
+import handouts
 import websearch
 import admin_gate
 import tty_gate
@@ -300,6 +302,7 @@ def restore_jobs() -> None:
 async def lifespan(app: FastAPI):
     load_modes()
     restore_jobs()
+    db.handouts_mark_interrupted()
     kb = get_kb(db)
     kb.db.kb_backfill_skill(KB_DEFAULT_SKILL)
     if kb.fts_outdated() and kb.db.kb_list_documents():
@@ -1199,10 +1202,14 @@ class RetrieveRequest(BaseModel):
     # Bigger context for callers that want it (outsie asks for more on paid plans); capped here.
     max_passages: int | None = Field(default=None, ge=1, le=20)
     context_chars: int | None = Field(default=None, ge=2000, le=40000)
+    # "answer" (a question to answer: precision) or "topic" (material for writing questions / notes on a
+    # topic: more equations and worked examples). Default: guessed from the query wording.
+    profile: Literal["answer", "topic"] | None = None
 
 
 def _retrieve_cfg(req: RetrieveRequest) -> dict:
     cfg = dict(modes.get("retrieval") or {})
+    cfg["profile"] = req.profile or guess_profile(req.query)
     if req.max_passages:
         cfg["max_kb_passages"] = req.max_passages
         # the reranker needs a pool at least ~3x the passages it keeps
@@ -1236,6 +1243,68 @@ async def retrieve(req: RetrieveRequest):
     return {"id": rid, "context": ctx, "method": info.get("method"), "passages": info.get("hits", []),
             "queries": info.get("queries", []), "docs": doc_ids, "skills": req.skills or [],
             "trace": [e for e in cap.events if e["type"] == "trace"]}
+
+
+# --------------------------------------------------------------------------- #
+# Exam handouts (admin): web research -> plan -> KB retrieval -> select + write (handouts.py)
+# --------------------------------------------------------------------------- #
+
+_handout_tasks: dict[str, asyncio.Task] = {}
+
+
+class HandoutRequest(BaseModel):
+    exam: str = Field(min_length=2, max_length=120)          # e.g. "GATE Physics"
+    subject: str = Field(min_length=2, max_length=160)       # e.g. "Quantum Mechanics"
+    focus: str | None = Field(default=None, max_length=300)  # optional syllabus subtopic
+    skills: list[str] | None = None                          # KB skills to cite (default: all)
+    count: int = Field(default=30, ge=5, le=50)
+    web: bool = True                                         # research the most-asked topics on the web
+
+
+@app.post("/api/handouts")
+async def handout_create(req: HandoutRequest, admin: str = Depends(require_kb_admin)):
+    if sum(1 for t in _handout_tasks.values() if not t.done()) >= 2:
+        raise HTTPException(429, "Two handouts are already being written. Wait for one to finish.")
+    hid = handouts.new_id()
+    params = {"focus": (req.focus or "").strip(), "skills": req.skills or [], "count": req.count, "web": req.web}
+    db.handout_create(hid, req.exam.strip(), req.subject.strip(), params, admin)
+    job = handouts.HandoutJob(hid=hid, db=db, kb=get_kb(db), gateway_url=GATEWAY_URL, master_key=MASTER_KEY,
+                              price=lambda m, u: estimate_cost(m, u), model=os.environ.get("HANDOUT_MODEL", "heavy"))
+    _handout_tasks[hid] = asyncio.create_task(job.run())
+    return db.handout_get(hid)
+
+
+@app.get("/api/handouts")
+async def handout_list(_admin: str = Depends(require_kb_admin)):
+    return {"handouts": db.handout_list(), "web_search": websearch.available()}
+
+
+@app.get("/api/handouts/{hid}")
+async def handout_get(hid: str, _admin: str = Depends(require_kb_admin)):
+    h = db.handout_get(hid)
+    if not h:
+        raise HTTPException(404, "handout not found")
+    return h
+
+
+@app.get("/api/handouts/{hid}/markdown")
+async def handout_markdown(hid: str, _admin: str = Depends(require_kb_admin)):
+    h = db.handout_get(hid)
+    if not h or not h.get("markdown"):
+        raise HTTPException(404, "handout not ready")
+    name = re.sub(r"[^A-Za-z0-9]+", "-", f"{h['exam']} {h['subject']}").strip("-").lower() or "handout"
+    return Response(h["markdown"], media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}-handout.md"'})
+
+
+@app.delete("/api/handouts/{hid}")
+async def handout_delete(hid: str, _admin: str = Depends(require_kb_admin)):
+    task = _handout_tasks.pop(hid, None)
+    if task and not task.done():
+        task.cancel()
+    if not db.handout_delete(hid):
+        raise HTTPException(404, "handout not found")
+    return {"deleted": hid}
 
 
 @app.get("/favicon.svg")

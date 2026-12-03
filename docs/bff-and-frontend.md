@@ -70,6 +70,24 @@ Non-secret options are stored in `jobs.options` (JSON).
 - Every KB write and `POST /api/admin/reload` depend on `require_kb_admin` (401 `Admin sign-in required`, 503 if
   outsie is unreachable). List in `knowledge-base.md` §9.0.
 
+### Exam handouts API (`bff/handouts.py`, admin only)
+Admin page → **Exam handouts**: pick an exam (e.g. "GATE Physics"), a subject, an optional syllabus subtopic,
+the KB skills to cite and the entry count. A background task then:
+1. **Research** (if Brave is configured and "Research most-asked topics on the web" is on): 3 Brave queries
+   (most-asked topics / weightage / syllabus), top 8 pages fetched, best paragraphs kept (stored in `research`).
+2. **Plan** (`heavy`): most-asked topic list + N+10 candidate entries (general forms, ranked, search keywords).
+3. **Retrieve**: KB retrieval per candidate with the `topic` profile, lexical + enrichment (no LLM).
+4. **Select** (`heavy`): final N, non-redundant, ranked, with passage citations.
+5. **Write** (`heavy`, 10 entries per call): LaTeX formula, explanation, special cases.
+Heavy calls: N/10 + 2 (5 for 30 entries); usage rows `handout:plan|select|write`, session `admin:handouts`.
+The writer model is `HANDOUT_MODEL` (default `heavy`). At most 2 run at once; a restart marks running ones failed.
+
+- `POST /api/handouts` `{exam, subject, focus?, skills?, count=30 (5-50), web=true}` → handout row (status `queued`)
+- `GET /api/handouts` → `{handouts: [...], web_search}`; `GET /api/handouts/{id}` → row with `entries`, `research`
+- `GET /api/handouts/{id}/markdown` → the Markdown file (attachment); `DELETE /api/handouts/{id}`
+- PDF: the UI opens `/agentcyto/admin/handouts/{id}/print?auto=1` (bare page, no app chrome, A4 print CSS,
+  KaTeX) and calls the browser's print dialog → "Save as PDF". No server-side PDF dependency.
+
 ### Web shell API (`/tty`)
 `bff/tty_gate.py` reuses the admin sign-in but delivers the result as a **cookie**, because the terminal is a
 WebSocket and the browser WebSocket API cannot set custom headers.
@@ -107,7 +125,8 @@ agentcyto/frontend
     ├── lib/adminAuth.ts         # admin Google PKCE sign-in via outsie; token in sessionStorage
     ├── components/layout/       # Shell.tsx (nav drawer), nav.tsx (NavContext + MenuButton)
     ├── components/chat/         # MessageBubble, Markdown (+KaTeX), Trace, CitationModal
-    ├── pages/                   # ChatPage, StatusPage, AdminPage
+    ├── components/admin/        # HandoutsPanel (admin), HandoutDocument + handout.css (shared screen/print rendering)
+    ├── pages/                   # ChatPage, StatusPage, AdminPage, HandoutPrintPage (/admin/handouts/:id/print)
     └── index.css                # Tailwind v4 @theme tokens (--color-*), markdown + citation-chip styles
 ```
 

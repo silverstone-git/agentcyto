@@ -235,6 +235,40 @@ CREATE TABLE IF NOT EXISTS kb_ingestions (
   error TEXT,
   created REAL NOT NULL
 );
+
+-- Exam handouts generated from the admin page (handouts.py): web research on the most-asked
+-- topics -> plan -> KB retrieval -> select + write. `entries` is the final JSON list.
+CREATE TABLE IF NOT EXISTS handouts (
+  id TEXT PRIMARY KEY,
+  exam TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  params TEXT NOT NULL,                 -- JSON request (focus, skills, count, web)
+  status TEXT NOT NULL,                 -- queued/running/done/error
+  stage TEXT,
+  research TEXT,                        -- JSON: web sources + most-asked topic summary
+  entries TEXT,                         -- JSON list of final entries
+  markdown TEXT,
+  error TEXT,
+  created_by TEXT,
+  created REAL NOT NULL,
+  updated REAL NOT NULL
+);
+
+-- Index-time section enrichment (summary, keywords, named results, likely questions per section),
+-- matched by retrieval.py as an extra fused list. Rows are keyed by the heading node id.
+CREATE TABLE IF NOT EXISTS kb_section_enrich (
+  id TEXT PRIMARY KEY,                  -- heading node id
+  document_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  own_end INTEGER NOT NULL,             -- first ordinal after the heading's own text
+  level INTEGER NOT NULL,
+  crumb TEXT NOT NULL,
+  kind TEXT,
+  data TEXT NOT NULL                    -- JSON from the enrichment model
+);
+CREATE INDEX IF NOT EXISTS idx_kb_section_enrich_doc ON kb_section_enrich(document_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_section_enrich_fts USING fts5(
+  id UNINDEXED, body, tokenize='porter unicode61');
 """
 
 
@@ -847,6 +881,86 @@ class DB:
                 "SELECT type, COUNT(*) AS cnt FROM kb_nodes GROUP BY type ORDER BY cnt DESC"
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- section enrichment ------------------------------------------------ #
+    def kb_enrich_upsert(self, row: dict, body: str) -> None:
+        with self.conn() as c:
+            c.execute("INSERT OR REPLACE INTO kb_section_enrich (id,document_id,ordinal,own_end,level,crumb,kind,data) "
+                      "VALUES (?,?,?,?,?,?,?,?)",
+                      (row["id"], row["document_id"], int(row["ordinal"]), int(row["own_end"]), int(row["level"]),
+                       row["crumb"], row.get("kind") or "", row["data"]))
+            c.execute("DELETE FROM kb_section_enrich_fts WHERE id=?", (row["id"],))
+            c.execute("INSERT INTO kb_section_enrich_fts (id, body) VALUES (?,?)", (row["id"], body))
+
+    def kb_enrich_search(self, query: str, doc_ids: list[str], limit: int = 5) -> list[dict]:
+        """Enriched sections matching `query`. Rows whose heading no longer sits at the same ordinal
+        (the document was re-ingested with different content) are ignored."""
+        if not doc_ids:
+            return []
+        marks = ",".join("?" * len(doc_ids))
+        sql = ("WITH m AS MATERIALIZED (SELECT f.id, bm25(kb_section_enrich_fts) AS rank FROM kb_section_enrich_fts f "
+               "WHERE kb_section_enrich_fts MATCH ?) "
+               "SELECT s.*, m.rank FROM m JOIN kb_section_enrich s ON s.id=m.id "
+               "JOIN kb_nodes n ON n.id=s.id AND n.ordinal=s.ordinal "
+               f"WHERE s.document_id IN ({marks}) AND s.kind NOT IN ('front-matter','problems') "
+               "ORDER BY m.rank LIMIT ?")
+        with self.conn() as c:
+            return [dict(r) for r in c.execute(sql, (query, *doc_ids, limit)).fetchall()]
+
+    def kb_enrich_counts(self) -> dict[str, int]:
+        with self.conn() as c:
+            rows = c.execute("SELECT s.document_id, COUNT(*) FROM kb_section_enrich s "
+                             "JOIN kb_nodes n ON n.id=s.id AND n.ordinal=s.ordinal GROUP BY s.document_id").fetchall()
+        return {r[0]: r[1] for r in rows}
+
+    # -- handouts --------------------------------------------------------- #
+    _HANDOUT_JSON = ("params", "research", "entries")
+
+    def handout_create(self, hid: str, exam: str, subject: str, params: dict, created_by: str | None) -> None:
+        now = time.time()
+        with self.conn() as c:
+            c.execute("INSERT INTO handouts (id,exam,subject,params,status,stage,created_by,created,updated) "
+                      "VALUES (?,?,?,?,?,?,?,?,?)",
+                      (hid, exam, subject, json.dumps(params), "queued", "queued", created_by, now, now))
+
+    def handout_update(self, hid: str, **fields) -> None:
+        if not fields:
+            return
+        cols, vals = [], []
+        for k, v in fields.items():
+            cols.append(f"{k}=?")
+            vals.append(json.dumps(v, ensure_ascii=False) if k in self._HANDOUT_JSON and v is not None else v)
+        with self.conn() as c:
+            c.execute(f"UPDATE handouts SET {', '.join(cols)}, updated=? WHERE id=?", (*vals, time.time(), hid))
+
+    def _handout_row(self, r) -> dict:
+        d = dict(r)
+        for k in self._HANDOUT_JSON:
+            if d.get(k):
+                d[k] = json.loads(d[k])
+        return d
+
+    def handout_get(self, hid: str) -> dict | None:
+        with self.conn() as c:
+            r = c.execute("SELECT * FROM handouts WHERE id=?", (hid,)).fetchone()
+        return self._handout_row(r) if r else None
+
+    def handout_list(self, limit: int = 50) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute("SELECT id,exam,subject,params,status,stage,error,created_by,created,updated, "
+                             "json_array_length(entries) AS n_entries FROM handouts ORDER BY created DESC LIMIT ?",
+                             (limit,)).fetchall()
+        return [self._handout_row(r) for r in rows]
+
+    def handout_delete(self, hid: str) -> int:
+        with self.conn() as c:
+            return c.execute("DELETE FROM handouts WHERE id=?", (hid,)).rowcount
+
+    def handouts_mark_interrupted(self) -> None:
+        """A restart kills running generations; mark them so the UI doesn't wait forever."""
+        with self.conn() as c:
+            c.execute("UPDATE handouts SET status='error', error='Interrupted by a server restart.' "
+                      "WHERE status IN ('queued','running')")
 
 
 def clear_gateway_sessions(session_id: str) -> int:

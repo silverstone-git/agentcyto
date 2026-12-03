@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { adminSignOut, completeAdminSignIn, getAdminSession, startAdminSignIn, type AdminSession } from '../lib/adminAuth'
+import HandoutsPanel from '../components/admin/HandoutsPanel'
 
 const AUTO_INGEST_KEY = 'agentcyto.admin.autoIngest'
 
@@ -554,6 +555,8 @@ function AdminBody() {
           )}
         </section>
       </div>
+
+      <HandoutsPanel skills={skills} notify={push} />
 
       {/* Tools */}
       <div className="card overflow-hidden">

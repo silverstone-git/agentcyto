@@ -65,7 +65,28 @@ DEFAULTS: dict[str, Any] = {
     "passage_chars": 1800,
     "web_results": 6,
     "web_pages": 5,
+    "profile": "answer",            # "answer" (tutor chat: precision) | "topic" (question generation, handouts)
 }
+
+# Per-profile weights. Node priors multiply each hit's fusion increment: figure captions and end-of-chapter
+# problems rarely answer anything; "topic" wants equations and worked examples. `section_vote` shares a
+# section's total score with its passages; `enrich` weights the enriched-section index (kb_section_enrich).
+# Tuned on 142 textbook questions + graded real past-paper questions (retrieval_lab, 2026-12).
+PROFILES: dict[str, dict[str, float]] = {
+    "answer": {"figure": 0.3, "problem": 0.35, "example": 0.9, "equation": 1.0, "section_vote": 0.6, "enrich": 0.5},
+    "topic": {"figure": 0.25, "problem": 0.5, "example": 1.1, "equation": 1.3, "section_vote": 0.4, "enrich": 0.5},
+}
+
+_FIG_RE = re.compile(r"!\[|^\s*(the )?figure\b|\[figure:", re.I)
+_PROB_HEAD_RE = re.compile(r"\b(problems?|exercises?|questions?|homework|answers?|solutions?)\b", re.I)
+_PROB_TEXT_RE = re.compile(r"^\W*(problem|exercise|ex\.)\s*[\dA-Z]", re.I)
+_EXAMPLE_RE = re.compile(r"^\W*(example|worked example)\b", re.I)
+
+
+def guess_profile(query: str) -> str:
+    """Question generators send topic-style prompts ("Key concepts, standard results ... for the topic: X")."""
+    q = (query or "").lower()
+    return "topic" if re.match(r"\s*(key (concepts|results)|important results|standard results)", q) else "answer"
 
 
 def _clean(text: str) -> str:
@@ -211,6 +232,8 @@ class Retriever:
         self.outlines: dict[str, list[Heading]] = {}
         self.by_key: dict[str, Heading] = {}
         self.llm_ok = True
+        self.prof = {**PROFILES.get(self.cfg.get("profile") or "answer", PROFILES["answer"]),
+                     **(self.cfg.get("profile_overrides") or {})}
 
     # -- plumbing ---------------------------------------------------------- #
 
@@ -492,8 +515,53 @@ Return JSON only, with these keys:
  "notes": one short sentence: what you are looking for and why these sections}}"""
         return await self.ask_json("plan", prompt)
 
+    def prior(self, h: dict) -> float:
+        """Node-quality prior for a hit (see PROFILES)."""
+        p = self.prof
+        txt = (h.get("content") or "")[:400]
+        crumb = h.get("breadcrumb") or ""
+        last = crumb.split(" › ")[-1] if crumb else ""
+        w = 1.0
+        if _FIG_RE.search(txt):
+            w *= p["figure"]
+        if _PROB_TEXT_RE.search(txt) or _PROB_HEAD_RE.search(last):
+            w *= p["problem"]
+        elif _EXAMPLE_RE.search(txt) or re.search(r"\bexample", last, re.I):
+            w *= p["example"]
+        if h.get("type") == "equation":
+            w *= p["equation"]
+        return w
+
+    def _section_head(self, doc_id: str, n: int, start: int, end: int) -> list[dict]:
+        with self.kdb.conn() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT * FROM kb_nodes WHERE document_id=? AND ordinal > ? AND ordinal < ? "
+                "AND type NOT IN ('chapter','section','subsection','subsubsection') ORDER BY ordinal LIMIT ?",
+                (doc_id, start, end, n)).fetchall()]
+
+    def enriched_lists(self, doc_ids: list[str], terms: list[str], queries: list[str], k: int = 5) -> list:
+        """Sections whose enrichment (summary, keywords, named results, likely questions) matches the
+        question; each contributes its best-matching passages and its opening passages."""
+        weight = float(self.prof.get("enrich") or 0)
+        if not weight or not terms:
+            return []
+        words = list(dict.fromkeys(terms + [w for q in queries for w in terms_of(q, 6)]))[:16]
+        try:
+            rows = self.kdb.kb_enrich_search(match_any(words), doc_ids, k)
+        except (sqlite3.Error, AttributeError):
+            return []
+        out = []
+        for rank, r in enumerate(rows):
+            w = weight / (1 + 0.15 * rank)
+            hd = Heading(r["id"], r["document_id"], "section", int(r["level"]), r["crumb"].split(" › ")[-1],
+                         int(r["ordinal"]), int(r["own_end"]), 0)
+            out.append((f"e:{hd.id}", self.search(match_any(words[:8]), doc_ids, 6, within=hd), w))
+            out.append((f"ei:{hd.id}", self._section_head(hd.doc_id, 2, hd.ordinal, hd.end), w * 0.6))
+        return out
+
     def kb_round(self, doc_ids, terms, queries, sections, labels, probe, cands) -> int:
-        """Run searches, fuse with reciprocal-rank fusion, expand new hits into passages."""
+        """Run searches, fuse with reciprocal-rank fusion (weighted by node priors), vote by section,
+        expand new hits into passages."""
         lists: list[tuple[str, list[dict], float]] = []
         for q in queries:
             words = terms_of(q, 6) or [w for w in re.findall(r"\w{3,}", q.lower())][:6]
@@ -505,20 +573,17 @@ Return JSON only, with these keys:
             lists.append((f"q:{q}", hits, 1.0))
             for s in sections:
                 lists.append((f"s:{s.key}:{q}", self.search(match_any(words), doc_ids, 6, within=s), 1.3))
-        if terms and not queries:  # lexical-only mode, or the planner returned nothing
+        # The question's own terms always vote too (also when the planner wrote queries).
+        if terms:
             lists.append(("terms-and", self.search(match_all(terms[:5]), doc_ids, 16), 1.0))
-            lists.append(("terms-or", probe or self.search(match_any(terms), doc_ids, 40), 0.8))
-        elif probe:
-            lists.append(("probe", probe[:20], 0.5))
+            if len(terms) > 3:
+                lists.append(("terms-and3", self.search(match_all(terms[:3]), doc_ids, 12), 0.8))
+            lists.append(("terms-or", probe or self.search(match_any(terms), doc_ids, 40), 0.7 if queries else 0.9))
+        lists += self.enriched_lists(doc_ids, terms, queries)
         for s in sections:
             if terms:
                 lists.append((f"s:{s.key}", self.search(match_any(terms), doc_ids, 8, within=s), 1.2))
-            with self.kdb.conn() as c:  # the section's own opening passages
-                intro = [dict(r) for r in c.execute(
-                    "SELECT * FROM kb_nodes WHERE document_id=? AND ordinal > ? AND ordinal < ? "
-                    "AND type NOT IN ('chapter','section','subsection','subsubsection') ORDER BY ordinal LIMIT 2",
-                    (s.doc_id, s.ordinal, s.end)).fetchall()]
-            lists.append((f"intro:{s.key}", intro, 0.9))
+            lists.append((f"intro:{s.key}", self._section_head(s.doc_id, 3, s.ordinal, s.end), 0.9))
         if labels:
             with self.kdb.conn() as c:
                 marks = ",".join("?" * len(doc_ids))
@@ -528,19 +593,32 @@ Return JSON only, with these keys:
             lists.append(("labels", eq, 2.0))
 
         before = len(cands)
+        sec_votes: dict[str, float] = {}
+        touched: list[tuple[Cand, str]] = []
         for name, hits, weight in lists:
             for rank, h in enumerate(hits):
                 if h.get("type") in HEADING_TYPES:
                     continue
-                inc = weight / (20 + rank)
+                o = int(h["ordinal"] or 0)
+                inc = weight / (20 + rank) * self.prior(h)
                 c = next((x for x in cands.values() if x.doc_id == h["document_id"]
-                          and x.span[0] <= int(h["ordinal"] or 0) <= x.span[1]), None)
+                          and x.span[0] <= o <= x.span[1]), None)
                 if c is None:
                     c = self.expand(h)
                     c.key = f"K{len(cands) + 1}"
                     cands[c.key] = c
                 c.score += inc
                 c.from_queries.add(name)
+                encl = enclosing(self.outlines.get(h["document_id"]) or doc_outline(self.kdb, h["document_id"]), o)
+                if encl:
+                    sec_votes[encl[-1].id] = sec_votes.get(encl[-1].id, 0) + inc
+                    touched.append((c, encl[-1].id))
+        # Section voting: passages in a section that many searches hit get a share of its total.
+        seen: set[tuple[str, str]] = set()
+        for c, sid in touched:
+            if (c.key, sid) not in seen:
+                seen.add((c.key, sid))
+                c.score += self.prof["section_vote"] * sec_votes[sid] * 0.25
         return len(cands) - before
 
     async def web_search(self, queries: list[str], terms: list[str]) -> list[Cand]:

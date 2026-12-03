@@ -1,0 +1,169 @@
+"""Section enrichment for KB retrieval (table kb_section_enrich, used by retrieval.py).
+
+For every heading's own text, a fast model writes a summary, search keywords/synonyms, named results and
+likely student questions. Retrieval matches questions against this index and pulls the matching sections'
+passages into the fused ranking (+5 points hit@1, +9 hit@3 on the 142-question textbook eval).
+
+  # generate for documents that have no enrichment yet (resumable; run inside the bff container or locally)
+  python agentcyto/scripts/kb_enrich.py run [--docs id,id | --skills physics] [--model gemini-flash-lite] [--conc 3]
+  # import rows produced elsewhere (same schema, or retrieval_lab's enrich.db `sec` table)
+  python agentcyto/scripts/kb_enrich.py import path/to/enrich.db
+  python agentcyto/scripts/kb_enrich.py status
+
+Env: AGENCYTO_DB (default agentcyto/state/agentcyto.db), GATEWAY_URL + LITELLM_MASTER_KEY for `run`.
+Rows are keyed by heading node id + ordinal; after a document is re-ingested with different content its old
+rows stop matching (ignored at query time) and `run` regenerates them.
+"""
+import argparse, json, os, sqlite3, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]          # repo: .../agentcyto/agentcyto ; container: /app
+os.environ.setdefault("AGENCYTO_DB", str(HERE / "state" / "agentcyto.db"))
+sys.path[:0] = [str(HERE / "bff"), str(HERE)]       # db.py lives in bff/ (repo) or /app (container)
+
+from db import DB  # noqa: E402
+
+PROMPT = """You index a textbook section for a search engine used by students (GATE / CSIR NET / TIFR / JEST).
+Read the section and return JSON:
+{{"summary": "2 sentences: what this section establishes",
+ "keywords": ["12-20 search terms: technical terms, standard names of laws/equations/effects, common synonyms and
+               abbreviations students use, symbols spelled out (e.g. 'hbar', 'Rydberg constant')"],
+ "results": ["named results or key formulas stated or derived here, in words (e.g. 'Bohr energy levels E_n = -13.6 eV/n^2')"],
+ "questions": ["4 short questions a student might ask that this section answers"],
+ "kind": "derivation|concept|worked-example|problems|front-matter|other"}}
+
+Section: {crumb}
+Text:
+{text}"""
+
+HEADS = ("chapter", "section", "subsection", "subsubsection")
+LEVEL = {"chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4}
+
+
+def fts_body(crumb: str, data: dict) -> str:
+    flat = lambda k: " ; ".join(str(x) for x in (data.get(k) or []) if x)  # noqa: E731
+    return "\n".join([crumb, str(data.get("summary") or ""), flat("keywords"), flat("results"), flat("questions")])
+
+
+def units(db: DB, doc_id: str) -> list[dict]:
+    """Each heading's own span (up to the next heading of any level); tiny spans are skipped."""
+    with db.conn() as c:
+        title = (c.execute("SELECT title FROM kb_documents WHERE id=?", (doc_id,)).fetchone() or [doc_id])[0]
+        hs = [dict(r) for r in c.execute(
+            f"SELECT id, type, title, ordinal FROM kb_nodes WHERE document_id=? AND type IN ({','.join('?' * 4)}) "
+            "ORDER BY ordinal", (doc_id, *HEADS)).fetchall()]
+        last = c.execute("SELECT MAX(ordinal) FROM kb_nodes WHERE document_id=?", (doc_id,)).fetchone()[0] or 0
+    out, stack = [], []
+    for i, h in enumerate(hs):
+        lvl = LEVEL[h["type"]]
+        stack = [s for s in stack if s[0] < lvl] + [(lvl, (h["title"] or "").strip("# ").strip())]
+        own_end = hs[i + 1]["ordinal"] if i + 1 < len(hs) else last + 1
+        with db.conn() as c:
+            rows = c.execute("SELECT type, content, latex FROM kb_nodes WHERE document_id=? AND ordinal>? AND ordinal<? "
+                             "AND type IN ('paragraph','equation') ORDER BY ordinal", (doc_id, h["ordinal"], own_end)).fetchall()
+        text = "\n".join(f"$${r['latex']}$$" if r["type"] == "equation" and r["latex"] else (r["content"] or "")
+                         for r in rows)
+        if len(text) < 400:
+            continue
+        out.append({"id": h["id"], "document_id": doc_id, "ordinal": h["ordinal"], "own_end": own_end, "level": lvl,
+                    "crumb": " › ".join([title] + [t for _, t in stack]), "text": text[:7000]})
+    return out
+
+
+def chat(prompt: str, model: str) -> dict | None:
+    import httpx
+    url = os.environ.get("GATEWAY_URL", "http://gateway:4000").rstrip("/") + "/v1/chat/completions"
+    key = os.environ.get("LITELLM_MASTER_KEY") or os.environ.get("MASTER_KEY", "")
+    # 8000: several gateway models now reason (~3k tokens) before answering; a small cap returns no content.
+    body = {"model": model, "temperature": 0, "max_tokens": 8000, "response_format": {"type": "json_object"},
+            "messages": [{"role": "user", "content": prompt}]}
+    for attempt in range(3):
+        try:
+            r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=300)
+            if r.status_code == 429:
+                time.sleep(60)
+                continue
+            r.raise_for_status()
+            txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            txt = txt.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+            out = json.loads(txt[txt.find("{"): txt.rfind("}") + 1]) if "{" in txt else None
+            if isinstance(out, list) and out and isinstance(out[0], dict):
+                out = out[0]
+            return out if isinstance(out, dict) else None
+        except Exception:  # noqa: BLE001
+            time.sleep(3 + 5 * attempt)
+    return None
+
+
+def run(db: DB, docs: list[str], model: str, conc: int) -> None:
+    with db.conn() as c:
+        done = {r[0] for r in c.execute("SELECT s.id FROM kb_section_enrich s JOIN kb_nodes n "
+                                        "ON n.id=s.id AND n.ordinal=s.ordinal")}
+    todo = [u for d in docs for u in units(db, d) if u["id"] not in done]
+    print(len(todo), "sections to enrich", flush=True)
+    lock, n, failed = threading.Lock(), [0], [0]
+
+    def one(u):
+        out = chat(PROMPT.format(crumb=u["crumb"], text=u["text"]), model)
+        with lock:
+            if not out:
+                failed[0] += 1
+                return
+            db.kb_enrich_upsert({**u, "kind": str(out.get("kind") or ""), "data": json.dumps(out, ensure_ascii=False)},
+                                fts_body(u["crumb"], out))
+            n[0] += 1
+            if n[0] % 50 == 0:
+                print(n[0], "done", flush=True)
+
+    with ThreadPoolExecutor(conc) as ex:
+        list(ex.map(one, todo))
+    print(f"finished: {n[0]} enriched, {failed[0]} failed (re-run to retry)")
+
+
+def import_db(db: DB, path: str) -> None:
+    src = sqlite3.connect(path)
+    src.row_factory = sqlite3.Row
+    tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "kb_section_enrich" in tables:
+        rows = [dict(r) for r in src.execute("SELECT * FROM kb_section_enrich")]
+    else:  # retrieval_lab/enrich.db
+        rows = [{"id": r["id"], "document_id": r["doc"], "ordinal": r["ordinal"], "own_end": r["own_end"],
+                 "level": r["level"], "crumb": r["crumb"], "kind": r["kind"], "data": r["data"]}
+                for r in src.execute("SELECT * FROM sec")]
+    with db.conn() as c:
+        live = {(r[0], r[1]) for r in c.execute("SELECT id, ordinal FROM kb_nodes WHERE type IN ('chapter','section',"
+                                                "'subsection','subsubsection')")}
+    ok = 0
+    for r in rows:
+        if (r["id"], int(r["ordinal"])) not in live:
+            continue
+        db.kb_enrich_upsert(r, fts_body(r["crumb"], json.loads(r["data"])))
+        ok += 1
+    print(f"imported {ok} of {len(rows)} rows ({len(rows) - ok} did not match a live heading)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["run", "import", "status"])
+    ap.add_argument("path", nargs="?")
+    ap.add_argument("--docs", default="")
+    ap.add_argument("--skills", default="")
+    ap.add_argument("--model", default="gemini-flash-lite")
+    ap.add_argument("--conc", type=int, default=3)
+    a = ap.parse_args()
+    db = DB(os.environ["AGENCYTO_DB"])
+    if a.cmd == "import":
+        import_db(db, a.path)
+    elif a.cmd == "status":
+        counts = db.kb_enrich_counts()
+        for d in db.kb_list_documents():
+            print(f"{counts.get(d['id'], 0):6d}  {d['id']}")
+    else:
+        docs = [x for x in a.docs.split(",") if x] or (
+            db.kb_doc_ids_for_skills(a.skills.split(",")) if a.skills else [d["id"] for d in db.kb_list_documents()])
+        run(db, docs, a.model, a.conc)
+
+
+if __name__ == "__main__":
+    main()

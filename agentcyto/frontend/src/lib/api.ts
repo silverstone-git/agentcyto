@@ -277,6 +277,42 @@ export const api = {
     apiDelete(`kb/skills/${encodeURIComponent(skill)}/files/${encodeURIComponent(name)}`),
   kbUploadFile,
   kbEnrich: (model: string) => apiPost('kb/enrich', { model }),
+
+  handouts: () => apiGet('handouts') as Promise<{ handouts: Handout[]; web_search: boolean }>,
+  handout: (id: string) => apiGet(`handouts/${encodeURIComponent(id)}`) as Promise<Handout>,
+  createHandout: (body: HandoutRequest) => apiPost('handouts', body) as Promise<Handout>,
+  deleteHandout: (id: string) => apiDelete(`handouts/${encodeURIComponent(id)}`),
+  downloadHandoutMarkdown,
+}
+
+export type HandoutRequest = { exam: string; subject: string; focus?: string; skills?: string[]; count?: number; web?: boolean }
+export type HandoutSource = { id?: string; doc: string; path?: string[]; label?: string | null; lines?: string; text?: string }
+export type HandoutEntry = {
+  n: number; title: string; topic?: string; kind?: 'equation' | 'rule' | 'factoid' | string
+  latex?: string; description?: string; special_cases?: string
+  sources?: HandoutSource[]; derivation_in_cite?: boolean
+}
+export type Handout = {
+  id: string; exam: string; subject: string
+  params: { focus?: string; skills?: string[]; count?: number; web?: boolean }
+  status: 'queued' | 'running' | 'done' | 'error'; stage?: string | null; error?: string | null
+  research?: { sources?: { url: string; title: string; site?: string }[]; most_asked?: { topic: string; weight?: string; note?: string }[]; note?: string } | null
+  entries?: HandoutEntry[] | null; markdown?: string | null; n_entries?: number | null
+  created_by?: string | null; created: number; updated: number
+}
+
+/** Fetch the Markdown with the admin header and save it as a file. */
+export async function downloadHandoutMarkdown(id: string) {
+  const res = await fetch(`${BASE}/api/handouts/${encodeURIComponent(id)}/markdown`, { headers: adminHeaders() })
+  await checkAdminExpired(res)
+  if (!res.ok) throw new Error(res.status === 404 ? 'The handout is not ready yet.' : res.statusText)
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'handout.md'
+  const url = URL.createObjectURL(await res.blob())
+  const a = Object.assign(document.createElement('a'), { href: url, download: name })
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
 
 /** Upload a file in chunks: each request stays below nginx's 1 MB default body limit. */
