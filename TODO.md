@@ -22,7 +22,11 @@ Work here is committed straight to `main` (no PRs, user's rule).
 
 ## Content (next)
 
-- [ ] **NCERT school books as KB skills** (for the school-level subjects coming to the app): the user converts the
+- [x] **NCERT school books as KB skills** (2026-12-03: all 63 parsed books are on the box, skills named by level:
+      `<subject>-senior-secondary` (class 11-12), `<subject>-secondary` (9-10), `<subject>-middle-school` (6-8);
+      staged with `outstagram-workspace/ncert/stage_for_kb.py`. Not enriched yet (`scripts/kb_enrich.py run --skills ...`).
+      Outsie still needs its question-bank groups mapped to these skill names.)
+- [ ] (old note) **NCERT school books as KB skills** (for the school-level subjects coming to the app): the user converts the
       PDFs from `outstagram-workspace/ncert/pdfs/<skill>/` with Chandra OCR, then uploads each folder's `.md` files
       as a skill (`ncert-science`, `ncert-maths`, `ncert-physics`, `ncert-chemistry`, `ncert-biology`,
       `ncert-social-science`, `ncert-history`, `ncert-geography`, `ncert-polity`, `ncert-economics`) and ingests.

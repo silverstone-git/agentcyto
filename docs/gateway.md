@@ -12,9 +12,9 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `claude-cli` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` → `agy-cli` → `nemotron-lightning` |
+| `heavy` | `cli/claude@opus` | `claude-cli` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` → `nemotron-lightning` → `agy-cli` |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `gemini-flash-lite` → `nemotron-bolt` |
-| `light` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `gemini-flash` → `claude-cli` |
+| `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b` (was lightning until 2026-12-03) | `gemini-flash-lite` → `nemotron-bolt` → `claude-cli` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `gemini-flash` → `nemotron-bolt` |
 
 **Chain policy (re-ordered 2026-12-02 from `scripts/smoke.sh --no-fallback`):** models that answer go first;
@@ -215,3 +215,21 @@ These codes are what LiteLLM's router uses for fallback decisions.
 - `_run_sync()` drives the async generator from sync code in a separate thread when an event loop is already running.
 
 ---
+
+
+### Probe 2026-12-03 (JSON reply, `disable_fallbacks: true`)
+
+| model | result |
+|---|---|
+| `claude-cli` | 4.4 s |
+| `nemotron-bolt` | 2-3 s, no reasoning, consistent (smaller model: picks fewer passages) |
+| `nemotron-super` | 7.7 s (~0.7k reasoning tokens) |
+| `gemini-flash-lite` | 11-15 s (reasons internally) |
+| `nemotron-ultra` | 22 s |
+| `nemotron-lightning` | 37 s, 2.5k reasoning tokens for a tiny reply: no longer `light`, and no fast model falls back to it |
+| `gemini-flash` | 503 |
+| `agy-cli` | 429 quota after 38 s: last in `heavy` |
+| `muse-*`, `muse-spark*` | 402 billing |
+
+Rule of thumb: utility callers that need JSON fast (retrieval planner/reranker, enrichment) must never fall
+back to a reasoning model with a small `max_tokens`, or they get `finish_reason: length` and empty content.
