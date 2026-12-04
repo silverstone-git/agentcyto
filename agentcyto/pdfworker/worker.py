@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import ocr
 from .monitor import Monitor, Settings, read_metrics
-from .pods import Pod, PodFailed, PodManager, PodStopped, Timing
+from .pods import GPUS, Pod, PodFailed, PodManager, PodStopped, Timing
 from .runpod import RunPod, RunPodError
 from .store import Store
 
@@ -38,6 +38,9 @@ class Config:
     once: bool = False               # exit when the queue is empty (CLI / tests) instead of waiting for jobs
     gpus: list[dict] | None = None   # override the GPU table (tests)
     key_loader: Callable[[], str] | None = None   # re-read every tick: no key -> idle; a new key -> new client
+    max_pages: int = 2000            # per PDF
+    confirm_usd: float = 10.0        # estimates above these wait for an admin's confirmation (options.confirmed)
+    confirm_hours: float = 10.0
 
 
 def estimate(pages: int, gpu_pps: float = 0.28, usd_per_hr: float = 0.72) -> dict:
@@ -212,6 +215,9 @@ class Worker:
                     return
                 time.sleep(self.cfg.poll_s)
                 continue
+            job = self.prepare(job)
+            if not job:
+                continue
             idle_since = None
             self.mon.note_idle(False)
             self.job_id = job["id"]
@@ -243,6 +249,34 @@ class Worker:
         return res
 
     # --- one job ---------------------------------------------------------------------------------------------------
+    def prepare(self, job: dict) -> dict | None:
+        """Before any GPU: count pages of an uploaded PDF (only this container parses PDFs), price it, and hold
+        big jobs for the admin's confirmation. Returns the job to run, or None (held / rejected)."""
+        jid, pdf = job["id"], Path(job["pdf_path"])
+        if not job["pages"]:
+            try:
+                if pdf.read_bytes()[:5] != b"%PDF-":
+                    raise ValueError("not a PDF")
+                pages = ocr.page_count(pdf)
+            except Exception as e:  # noqa: BLE001 - a broken upload is the admin's to fix, not a crash
+                self.store.update(jid, status="error", error=f"Couldn't read the PDF: {type(e).__name__}: {e}"[:300])
+                return None
+            if pages > self.cfg.max_pages:
+                self.store.update(jid, status="error", pages=pages,
+                                  error=f"{pages} pages: the limit is {self.cfg.max_pages} per file (split the PDF).")
+                return None
+            gpu = (self.cfg.gpus or GPUS)[0]
+            est = estimate(pages, gpu["pps"], 0.72)
+            self.store.update(jid, pages=pages, est_usd=est["usd"])
+            job = self.store.job(jid)
+        est = estimate(job["pages"], (self.cfg.gpus or GPUS)[0]["pps"], 0.72)
+        if not job["options"].get("confirmed") and (est["usd"] > self.cfg.confirm_usd or est["hours"] > self.cfg.confirm_hours):
+            self.store.update(jid, status="confirm", worker=None,
+                              stage_detail=f"needs confirmation: about ${est['usd']} / {est['hours']} h")
+            self.log(f"job {jid} held for confirmation (${est['usd']}, {est['hours']} h)")
+            return None
+        return job
+
     def process(self, job: dict) -> None:
         jid, pdf = job["id"], Path(job["pdf_path"])
         out = self.cfg.work_dir / jid / "out"

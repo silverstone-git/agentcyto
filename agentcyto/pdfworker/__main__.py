@@ -65,6 +65,8 @@ def main() -> int:
     r.add_argument("--poll", type=float, default=10)
     r.add_argument("--idle", type=float, default=600, help="terminate an idle pod after this many seconds")
     r.add_argument("--daily-cap", type=float, default=15.0)
+    r.add_argument("--confirm-usd", type=float, default=10.0, help="hold jobs estimated above this for confirmation")
+    r.add_argument("--max-pages", type=int, default=2000)
     sub.add_parser("status")
     sub.add_parser("kill")
     sub.add_parser("pause")
@@ -112,7 +114,8 @@ def main() -> int:
         print(json.dumps({**res, "spend_per_hr": acct["spend_per_hr"], "balance": acct["balance"]}))
         return 0 if not res["still_billing"] else 2
     cfg = Config(work_dir=work, poll_s=a.poll, idle_terminate_s=a.idle, gpu_pref=a.gpu, timing=_timing(),
-                 settings=Settings(daily_cap_usd=a.daily_cap), once=a.once, key_loader=_key)
+                 settings=Settings(daily_cap_usd=a.daily_cap), once=a.once, key_loader=_key,
+                 confirm_usd=a.confirm_usd, max_pages=a.max_pages)
     w = Worker(store, None, cfg)
     try:
         w.run()

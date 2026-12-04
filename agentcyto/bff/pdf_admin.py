@@ -12,13 +12,19 @@ The kill switch works even when the worker is down: it sets the `kill` flag for 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import shutil
 import time
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+
+import r2
 
 from admin_gate import require_kb_admin
 from pdfworker.pods import PodManager, Timing
@@ -30,6 +36,11 @@ PDF_DB = os.environ.get("PDF_DB") or str(PDFWORK / "pdfworker.db")
 KEY_FILE = Path(os.environ.get("RUNPOD_KEY_FILE", "/pdf-secrets/runpod.key"))
 KEY_RE = re.compile(r"^rpa_[A-Za-z0-9_]{20,200}$")
 STALE_S = 120          # worker status older than this -> "worker offline"
+UPLOAD_MAX = int(os.environ.get("PDF_UPLOAD_MAX_MB", "300")) * 1024 * 1024
+MIN_FREE = 3 * 1024 ** 3                       # refuse uploads below 3 GB free (the box disk is shared)
+NAME_RE = re.compile(r"^[\w\-. ()&,'+]{1,150}\.pdf$", re.I)
+SKILL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,60}$")
+UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 router = APIRouter(prefix="/api/pdf")
 _store: Store | None = None
@@ -75,7 +86,8 @@ def _job_view(j: dict) -> dict:
     j = dict(j)
     j.pop("pdf_path", None)                       # server paths stay server-side
     r = j.get("result") or {}
-    j["result"] = r and {k: r.get(k) for k in ("pages", "markers", "headings", "flagged", "unrepaired", "spent_usd")}
+    j["result"] = r and {**{k: r.get(k) for k in ("pages", "markers", "headings", "flagged", "unrepaired", "spent_usd")},
+                         "zip_ready": bool(r.get("r2_zip")), "archived_at": r.get("archived_at")}
     return j
 
 
@@ -202,8 +214,12 @@ async def job(jid: str, _admin: str = Depends(require_kb_admin)):
 
 @router.post("/jobs/{jid}/cancel")
 async def cancel(jid: str, _admin: str = Depends(require_kb_admin)):
-    if not store().cancel(jid):
+    st = store()
+    j = st.job(jid)
+    if not j or not st.cancel(jid):
         raise HTTPException(404, "job not found")
+    if j["status"] in ("queued", "confirm"):           # no worker holds it: cancel right away
+        st.update(jid, status="cancelled", stage_detail="cancelled", worker=None)
     return {"cancel_requested": True}
 
 
@@ -222,3 +238,187 @@ async def retry(jid: str, _admin: str = Depends(require_kb_admin)):
 @router.get("/events")
 async def events(_admin: str = Depends(require_kb_admin)):
     return {"events": store().events(None, 100)}
+
+
+# --- uploads (chunked through the bff: nginx caps bodies at 1 MB; R2 CORS isn't ours to change) -------------
+
+def _uploads() -> Path:
+    d = PDFWORK / "uploads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+class UploadStart(BaseModel):
+    file_name: str = Field(min_length=5, max_length=160)
+    size: int = Field(gt=0)
+
+
+@router.post("/uploads")
+async def upload_start(body: UploadStart, _admin: str = Depends(require_kb_admin)):
+    store()
+    if not NAME_RE.match(body.file_name):
+        raise HTTPException(400, "Use a .pdf file name with letters, digits, spaces and - _ . ( ) & , ' + only.")
+    if body.size > UPLOAD_MAX:
+        raise HTTPException(413, f"PDFs are limited to {UPLOAD_MAX // 1024 ** 2} MB.")
+    if shutil.disk_usage(PDFWORK).free - body.size < MIN_FREE:
+        raise HTTPException(507, "Not enough free disk on the server for this PDF right now.")
+    uid = uuid.uuid4().hex
+    (_uploads() / f"{uid}.part").write_bytes(b"")
+    return {"upload_id": uid, "chunk_bytes": 512 * 1024}
+
+
+@router.put("/uploads/{uid}")
+async def upload_chunk(uid: str, request: Request, offset: int = 0, _admin: str = Depends(require_kb_admin)):
+    if not UPLOAD_ID_RE.match(uid):
+        raise HTTPException(400, "bad upload id")
+    part = _uploads() / f"{uid}.part"
+    if not part.exists():
+        raise HTTPException(404, "Upload not found (start it again).")
+    body = await request.body()
+    size = part.stat().st_size
+    if offset != size:
+        raise HTTPException(409, f"Upload out of order (expected offset {size}).")
+    if size == 0 and body[:5] != b"%PDF-":
+        part.unlink(missing_ok=True)
+        raise HTTPException(400, "That file isn't a PDF.")
+    if size + len(body) > UPLOAD_MAX:
+        part.unlink(missing_ok=True)
+        raise HTTPException(413, f"PDFs are limited to {UPLOAD_MAX // 1024 ** 2} MB.")
+    with part.open("ab") as f:
+        f.write(body)
+    return {"received": size + len(body)}
+
+
+class JobCreate(BaseModel):
+    upload_id: str
+    file_name: str = Field(min_length=5, max_length=160)
+    skill: str | None = Field(default=None, max_length=61)
+    images: bool = True
+
+
+@router.post("/jobs")
+async def job_create(body: JobCreate, admin: str = Depends(require_kb_admin)):
+    st = store()
+    if not UPLOAD_ID_RE.match(body.upload_id) or not NAME_RE.match(body.file_name):
+        raise HTTPException(400, "bad upload id or file name")
+    if body.skill and not SKILL_RE.match(body.skill):
+        raise HTTPException(400, "Skill names are lowercase letters, digits and dashes.")
+    part = _uploads() / f"{body.upload_id}.part"
+    if not part.exists() or part.stat().st_size < 5:
+        raise HTTPException(404, "Upload not found or empty.")
+    stem = Path(body.file_name).stem          # chandra names its output folder after the file stem
+    jid = st.add_job(file_name=body.file_name, stem=stem, pdf_path="",
+                     pages=0, skill=body.skill, options={"images": body.images}, est_usd=None, created_by=admin)
+    dest = PDFWORK / jid / body.file_name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part.replace(dest)
+    st.update(jid, pdf_path=str(dest), status="queued", stage_detail="counting pages")
+    st.event(jid, f"queued by {admin}: {body.file_name} ({dest.stat().st_size // 1024} KB)")
+    return _job_view(st.job(jid))
+
+
+@router.post("/jobs/{jid}/confirm")
+async def job_confirm(jid: str, admin: str = Depends(require_kb_admin)):
+    st = store()
+    j = st.job(jid)
+    if not j:
+        raise HTTPException(404, "job not found")
+    if j["status"] != "confirm":
+        raise HTTPException(409, f"This job isn't waiting for confirmation ({j['status']}).")
+    st.update(jid, options=json.dumps({**j["options"], "confirmed": True}), status="queued",
+              stage_detail="confirmed")
+    st.event(jid, f"confirmed by {admin} (est ${j['est_usd']})")
+    return _job_view(st.job(jid))
+
+
+@router.delete("/jobs/{jid}")
+async def job_delete(jid: str, admin: str = Depends(require_kb_admin)):
+    """Removes a finished/failed/cancelled job's local files and its R2 archive."""
+    st = store()
+    j = st.job(jid)
+    if not j:
+        raise HTTPException(404, "job not found")
+    if j["status"] not in ("ready", "ingested", "error", "cancelled", "confirm"):
+        raise HTTPException(409, "Cancel the job first.")
+    r = j.get("result") or {}
+    for key in (r.get("r2_zip"), r.get("r2_pdf")):
+        if key and r2.configured():
+            await asyncio.to_thread(_r2_delete, key)
+    d = PDFWORK / jid
+    if d.is_dir() and d.resolve().parent == PDFWORK.resolve():
+        await asyncio.to_thread(shutil.rmtree, d, True)
+    with st._c() as c:
+        for t in ("pdf_chunks", "pdf_pages_flagged", "pdf_events"):
+            c.execute(f"DELETE FROM {t} WHERE job_id=?", (jid,))
+        c.execute("DELETE FROM pdf_jobs WHERE id=?", (jid,))
+    st.event(None, f"job {jid} ({j['file_name']}) deleted by {admin}")
+    return {"deleted": jid}
+
+
+@router.get("/jobs/{jid}/zip")
+async def job_zip(jid: str, _admin: str = Depends(require_kb_admin)):
+    j = store().job(jid)
+    key = ((j or {}).get("result") or {}).get("r2_zip")
+    if not key:
+        raise HTTPException(404, "The ZIP isn't ready yet.")
+    name = f"{j['stem']}.zip"
+    url = r2.presign("GET", key, expires=900,
+                     query={"response-content-disposition": f'attachment; filename="{name}"'})
+    return {"url": url, "expires_in": 900}
+
+
+# --- archiver: ready jobs -> R2 (zip + original PDF), then drop bulky local files ---------------------------
+
+def _r2_put(key: str, path: Path, content_type: str) -> None:
+    url = r2.presign("PUT", key, expires=3600)
+    with path.open("rb") as f:
+        r = httpx.put(url, content=f, headers={"Content-Length": str(path.stat().st_size), "Content-Type": content_type},
+                      timeout=httpx.Timeout(600, connect=30))
+    if r.status_code >= 300:
+        raise RuntimeError(f"R2 PUT {r.status_code}")
+
+
+def _r2_delete(key: str) -> None:
+    try:
+        httpx.delete(r2.presign("DELETE", key, expires=300), timeout=60)
+    except httpx.HTTPError:
+        pass
+
+
+def archive_once() -> int:
+    if not (enabled() and r2.configured()):
+        return 0
+    st, n = store(), 0
+    for j in st.jobs(200):
+        r = j.get("result") or {}
+        if j["status"] != "ready" or r.get("r2_zip") or not r.get("zip"):
+            continue
+        z, pdf = Path(r["zip"]), Path(j["pdf_path"] or "")
+        base = f"{r2.PREFIX}{j['id']}/"
+        try:
+            _r2_put(base + z.name, z, "application/zip")
+            if pdf.is_file():
+                _r2_put(base + pdf.name, pdf, "application/pdf")
+        except Exception as e:  # noqa: BLE001 - retried next round
+            st.event(j["id"], f"archive to R2 failed: {type(e).__name__}: {e}")
+            continue
+        jd = PDFWORK / j["id"]
+        for sub in ("out", "repair"):
+            shutil.rmtree(jd / sub, ignore_errors=True)
+        z.unlink(missing_ok=True)
+        if pdf.is_file():
+            pdf.unlink()
+        st.update(j["id"], result={**r, "r2_zip": base + z.name, "r2_pdf": base + pdf.name if pdf.name else None,
+                                   "archived_at": time.time()})
+        st.event(j["id"], "archived to R2 (zip + original PDF); local OCR files removed")
+        n += 1
+    return n
+
+
+async def archiver_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(archive_once)
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(60)

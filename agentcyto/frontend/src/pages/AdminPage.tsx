@@ -559,7 +559,7 @@ function AdminBody() {
 
       <HandoutsPanel skills={skills} notify={push} />
 
-      <PdfBooksPanel notify={push} />
+      <PdfBooksPanel skills={skills} notify={push} />
 
       {/* Tools */}
       <div className="card overflow-hidden">

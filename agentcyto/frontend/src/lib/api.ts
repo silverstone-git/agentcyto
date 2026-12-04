@@ -286,6 +286,10 @@ export const api = {
   pdfResume: () => apiPost('pdf/resume', {}),
   pdfJobs: () => apiGet('pdf/jobs') as Promise<{ jobs: PdfJob[] }>,
   pdfJob: (id: string) => apiGet(`pdf/jobs/${encodeURIComponent(id)}`) as Promise<PdfJobDetail>,
+  pdfCreateJob: (body: { upload_id: string; file_name: string; skill?: string; images: boolean }) => apiPost('pdf/jobs', body) as Promise<PdfJob>,
+  pdfConfirm: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/confirm`, {}) as Promise<PdfJob>,
+  pdfDeleteJob: (id: string) => apiDelete(`pdf/jobs/${encodeURIComponent(id)}`),
+  pdfZip: (id: string) => apiGet(`pdf/jobs/${encodeURIComponent(id)}/zip`) as Promise<{ url: string; expires_in: number }>,
   pdfCancel: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/cancel`, {}),
   pdfRetry: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/retry`, {}),
   handouts: () => apiGet('handouts') as Promise<{ handouts: Handout[]; web_search: boolean }>,
@@ -374,10 +378,32 @@ export type PdfJob = {
   id: string; file_name: string; pages: number; pages_done: number; skill: string | null; status: string; stage_detail: string | null
   est_usd: number | null; spent_usd: number; error: string | null; cancel_requested: number; created: number; updated: number
   options: Record<string, unknown>
-  result: { pages?: number; headings?: number; flagged?: number; unrepaired?: number; spent_usd?: number } | null
+  result: { pages?: number; headings?: number; flagged?: number; unrepaired?: number; spent_usd?: number; zip_ready?: boolean; archived_at?: number | null } | null
 }
 export type PdfJobDetail = PdfJob & {
   chunks: { start: number; end: number; status: string; attempts: number; seconds: number | null }[]
   flags: { page: number; kind: string; detail: string; action: string | null }[]
   events: { at: number; msg: string }[]
+}
+
+/** PDF upload for Books from PDF: 512 KB pieces through the bff (nginx's 1 MB body limit), then the job. */
+export async function pdfUpload(file: File, onProgress?: (fraction: number) => void): Promise<string> {
+  const start = await apiPost('pdf/uploads', { file_name: file.name, size: file.size }) as { upload_id: string; chunk_bytes: number }
+  const step = start.chunk_bytes || UPLOAD_CHUNK
+  let offset = 0
+  while (offset < file.size) {
+    const chunk = file.slice(offset, offset + step)
+    const res = await fetch(`${BASE}/api/pdf/uploads/${start.upload_id}?offset=${offset}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', ...adminHeaders() }, body: chunk,
+    })
+    await checkAdminExpired(res)
+    if (!res.ok) {
+      let detail = res.statusText
+      try { detail = (await res.json()).detail || detail } catch (_) { /* keep */ }
+      throw new Error(detail)
+    }
+    offset += chunk.size
+    onProgress?.(offset / file.size)
+  }
+  return start.upload_id
 }

@@ -69,7 +69,7 @@ class Store:
         now = time.time()
         with self._c() as c:
             c.execute("UPDATE pdf_jobs SET status='queued', worker=NULL WHERE status NOT IN ('queued','ready','ingested',"
-                      "'error','cancelled','paused') AND (heartbeat IS NULL OR heartbeat < ?)", (now - 600,))
+                      "'error','cancelled','paused','confirm') AND (heartbeat IS NULL OR heartbeat < ?)", (now - 600,))
             r = c.execute("SELECT id FROM pdf_jobs WHERE status='queued' AND cancel_requested=0 ORDER BY created LIMIT 1").fetchone()
             if not r:
                 return None

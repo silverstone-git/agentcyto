@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ChevronDown, FileScan, KeyRound, Loader2, OctagonX, Pause, Play, RotateCcw, X } from 'lucide-react'
-import { api, type PdfAccount, type PdfJob, type PdfJobDetail } from '../../lib/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Check, ChevronDown, Download, FileScan, KeyRound, Loader2, OctagonX, Pause, Play, RotateCcw, Trash2, Upload, X } from 'lucide-react'
+import { api, pdfUpload, type KbSkill, type PdfAccount, type PdfJob, type PdfJobDetail } from '../../lib/api'
 
 type Notify = (kind: 'ok' | 'err' | 'info', text: string) => void
 
@@ -15,8 +15,10 @@ function ago(ts: number | null | undefined) {
   return `${Math.floor(s / 3600)} h ago`
 }
 
-/** Books from PDF (Chandra OCR on RunPod): account + key, warnings, jobs, kill switch. Uploads arrive in phase 2. */
-export default function PdfBooksPanel({ notify }: { notify: Notify }) {
+const MAX_MB = 300
+
+/** Books from PDF (Chandra OCR on RunPod): account + key, warnings, upload, jobs, ZIP, kill switch. */
+export default function PdfBooksPanel({ skills, notify }: { skills: KbSkill[]; notify: Notify }) {
   const [open, setOpen] = useState(false)
   const [acct, setAcct] = useState<PdfAccount | null>(null)
   const [jobs, setJobs] = useState<PdfJob[]>([])
@@ -25,6 +27,11 @@ export default function PdfBooksPanel({ notify }: { notify: Notify }) {
   const [editingKey, setEditingKey] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [detail, setDetail] = useState<PdfJobDetail | null>(null)
+  const [skill, setSkill] = useState('')
+  const [images, setImages] = useState(true)
+  const [uploads, setUploads] = useState<{ name: string; frac: number; err?: string }[]>([])
+  const [dragging, setDragging] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
     try {
@@ -69,6 +76,32 @@ export default function PdfBooksPanel({ notify }: { notify: Notify }) {
       if (r.verified) notify('ok', r.note || `Stopped. ${r.terminated.length} pod(s) terminated, nothing of ours is billing.`)
       else notify('err', `Still billing: ${r.still_billing.join(', ')}. Press again or check the RunPod console.`)
     })
+  }
+
+  const addFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files)
+    for (const f of list) {
+      if (!/\.pdf$/i.test(f.name)) { notify('err', `${f.name}: only PDF files.`); continue }
+      if (f.size > MAX_MB * 1024 * 1024) { notify('err', `${f.name}: larger than ${MAX_MB} MB.`); continue }
+      setUploads((u) => [...u, { name: f.name, frac: 0 }])
+      const set = (patch: Partial<{ frac: number; err: string }>) => setUploads((u) => u.map((x) => (x.name === f.name ? { ...x, ...patch } : x)))
+      try {
+        const id = await pdfUpload(f, (frac) => set({ frac }))
+        await api.pdfCreateJob({ upload_id: id, file_name: f.name, skill: skill || undefined, images })
+        setUploads((u) => u.filter((x) => x.name !== f.name))
+        notify('info', `${f.name} uploaded. The worker counts its pages and prices it before any GPU starts.`)
+        await load()
+      } catch (e) { set({ err: (e as Error).message }) }
+    }
+  }
+
+  const download = async (id: string) => {
+    try { const r = await api.pdfZip(id); window.location.href = r.url } catch (e) { notify('err', (e as Error).message) }
+  }
+
+  const removeJob = (j: PdfJob) => {
+    if (!window.confirm(`Delete ${j.file_name} and its files (also the ZIP in storage)?`)) return
+    act('job', () => api.pdfDeleteJob(j.id), 'Deleted.')
   }
 
   const openJob = async (id: string) => {
@@ -167,11 +200,42 @@ export default function PdfBooksPanel({ notify }: { notify: Notify }) {
                 )}
               </div>
 
+              {/* upload */}
+              <div
+                onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}
+                className={`rounded-lg border-2 border-dashed p-4 transition-colors ${dragging ? 'border-brand-500 bg-brand-500/5' : 'border-surface-border'}`}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Upload className="w-5 h-5 text-ink-500" />
+                  <div className="flex-1 min-w-[12rem] text-sm text-ink-300">
+                    Drop PDF books here or <button className="text-brand-500 underline" onClick={() => picker.current?.click()}>choose files</button>
+                    <div className="text-xs text-ink-500">Up to {MAX_MB} MB / 2,000 pages each. About $0.72 per 1,000 pages per hour on the default GPU; anything over $10 or 10 h waits for your confirmation.</div>
+                  </div>
+                  <select value={skill} onChange={(e) => setSkill(e.target.value)} className="field text-sm w-auto">
+                    <option value="">Skill: decide later</option>
+                    {skills.map((s) => <option key={s.skill} value={s.skill}>{s.title}</option>)}
+                  </select>
+                  <label className="text-xs text-ink-400 flex items-center gap-1">
+                    <input type="checkbox" checked={images} onChange={(e) => setImages(e.target.checked)} /> keep images
+                  </label>
+                </div>
+                <input ref={picker} type="file" accept="application/pdf,.pdf" multiple className="hidden"
+                  onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
+                {uploads.map((u) => (
+                  <div key={u.name} className="mt-2 text-xs">
+                    <div className="flex justify-between text-ink-400"><span className="truncate">{u.name}</span><span>{u.err ? '' : `${Math.round(u.frac * 100)}%`}</span></div>
+                    {u.err ? <div className="text-red-400">{u.err} <button className="underline" onClick={() => setUploads((x) => x.filter((y) => y.name !== u.name))}>dismiss</button></div>
+                      : <div className="h-1 rounded bg-surface-border overflow-hidden"><div className="h-full bg-brand-500" style={{ width: `${u.frac * 100}%` }} /></div>}
+                  </div>
+                ))}
+              </div>
+
               {/* jobs */}
               <div>
                 <div className="text-xs uppercase tracking-wide text-ink-500 mb-2">Books</div>
                 {jobs.length === 0 ? (
-                  <div className="text-sm text-ink-500">No books yet. PDF upload is coming next; until then books are queued from the server.</div>
+                  <div className="text-sm text-ink-500">No books yet.</div>
                 ) : (
                   <div className="divide-y divide-surface-border rounded-lg border border-surface-border">
                     {jobs.map((j) => (
@@ -186,11 +250,23 @@ export default function PdfBooksPanel({ notify }: { notify: Notify }) {
                             <div className="h-1 mt-1 rounded bg-surface-border overflow-hidden"><div className="h-full bg-brand-500" style={{ width: `${(100 * j.pages_done) / j.pages}%` }} /></div>
                           )}
                         </button>
-                        {ACTIVE.has(j.status) && !j.cancel_requested && (
+                        {j.status === 'confirm' && (
+                          <button title="Start (accept the estimate)" className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-brand-500/15 text-brand-500"
+                            onClick={() => { if (window.confirm(`Start ${j.file_name}? Estimated ${usd(j.est_usd)} for ${j.pages} pages.`)) act('job', () => api.pdfConfirm(j.id), 'Confirmed.') }}>
+                            <Check className="w-3 h-3" /> Confirm {usd(j.est_usd)}
+                          </button>
+                        )}
+                        {j.result?.zip_ready && (
+                          <button title="Download ZIP" className="text-ink-400 hover:text-ink-100" onClick={() => download(j.id)}><Download className="w-4 h-4" /></button>
+                        )}
+                        {(ACTIVE.has(j.status) || j.status === 'confirm') && !j.cancel_requested && (
                           <button title="Cancel" className="text-ink-400 hover:text-red-400" onClick={() => act('job', () => api.pdfCancel(j.id), 'Cancelling…')}><X className="w-4 h-4" /></button>
                         )}
                         {(j.status === 'error' || j.status === 'cancelled') && (
                           <button title="Retry" className="text-ink-400 hover:text-ink-100" onClick={() => act('job', () => api.pdfRetry(j.id), 'Queued again.')}><RotateCcw className="w-4 h-4" /></button>
+                        )}
+                        {['ready', 'ingested', 'error', 'cancelled', 'confirm'].includes(j.status) && (
+                          <button title="Delete" className="text-ink-500 hover:text-red-400" onClick={() => removeJob(j)}><Trash2 className="w-4 h-4" /></button>
                         )}
                       </div>
                     ))}

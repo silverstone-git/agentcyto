@@ -304,6 +304,8 @@ async def lifespan(app: FastAPI):
     load_modes()
     restore_jobs()
     db.handouts_mark_interrupted()
+    if pdf_admin.enabled():
+        app.state.pdf_archiver = asyncio.create_task(pdf_admin.archiver_loop())
     kb = get_kb(db)
     kb.db.kb_backfill_skill(KB_DEFAULT_SKILL)
     if kb.fts_outdated() and kb.db.kb_list_documents():
