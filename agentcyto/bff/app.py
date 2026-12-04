@@ -1332,10 +1332,37 @@ async def handout_create(req: HandoutRequest, admin: str = Depends(require_kb_ad
     hid = handouts.new_id()
     params = {"focus": (req.focus or "").strip(), "skills": req.skills or [], "count": req.count, "web": req.web}
     db.handout_create(hid, req.exam.strip(), req.subject.strip(), params, admin)
+    _start_handout(hid)
+    return _handout_out(db.handout_get(hid))
+
+
+def _start_handout(hid: str) -> None:
     job = handouts.HandoutJob(hid=hid, db=db, kb=get_kb(db), gateway_url=GATEWAY_URL, master_key=MASTER_KEY,
                               price=lambda m, u: estimate_cost(m, u), model=os.environ.get("HANDOUT_MODEL", "heavy"))
     _handout_tasks[hid] = asyncio.create_task(job.run())
-    return db.handout_get(hid)
+
+
+def _handout_out(h: dict) -> dict:
+    """The checkpoint holds every retrieved passage: report only whether one exists."""
+    h["resumable"] = bool(h.pop("ckpt", None))
+    return h
+
+
+@app.post("/api/handouts/{hid}/resume")
+async def handout_resume(hid: str, _admin: str = Depends(require_kb_admin)):
+    h = db.handout_get(hid)
+    if not h:
+        raise HTTPException(404, "handout not found")
+    task = _handout_tasks.get(hid)
+    if h["status"] in ("queued", "running") and task and not task.done():
+        raise HTTPException(409, "This handout is still being written.")
+    if h["status"] == "done":
+        raise HTTPException(409, "This handout is already finished.")
+    if sum(1 for t in _handout_tasks.values() if not t.done()) >= 2:
+        raise HTTPException(429, "Two handouts are already being written. Wait for one to finish.")
+    db.handout_log(hid, "Resume requested")
+    _start_handout(hid)
+    return _handout_out(db.handout_get(hid))
 
 
 @app.get("/api/handouts")
@@ -1348,7 +1375,7 @@ async def handout_get(hid: str, _admin: str = Depends(require_kb_admin)):
     h = db.handout_get(hid)
     if not h:
         raise HTTPException(404, "handout not found")
-    return h
+    return _handout_out(h)
 
 
 @app.get("/api/handouts/{hid}/markdown")

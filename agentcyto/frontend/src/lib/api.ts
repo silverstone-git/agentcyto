@@ -300,6 +300,7 @@ export const api = {
   handout: (id: string) => apiGet(`handouts/${encodeURIComponent(id)}`) as Promise<Handout>,
   createHandout: (body: HandoutRequest) => apiPost('handouts', body) as Promise<Handout>,
   deleteHandout: (id: string) => apiDelete(`handouts/${encodeURIComponent(id)}`),
+  resumeHandout: (id: string) => apiPost(`handouts/${encodeURIComponent(id)}/resume`, {}) as Promise<Handout>,
   downloadHandoutMarkdown,
 }
 
@@ -317,7 +318,9 @@ export type Handout = {
   research?: { sources?: { url: string; title: string; site?: string }[]; most_asked?: { topic: string; weight?: string; note?: string }[]; note?: string } | null
   entries?: HandoutEntry[] | null; markdown?: string | null; n_entries?: number | null
   created_by?: string | null; created: number; updated: number
+  log?: HandoutLogLine[] | null; resumable?: boolean | number
 }
+export type HandoutLogLine = { t: number; msg: string; level?: 'info' | 'stage' | 'warn' | 'error' }
 
 /** Fetch the Markdown with the admin header and save it as a file. */
 export async function downloadHandoutMarkdown(id: string) {

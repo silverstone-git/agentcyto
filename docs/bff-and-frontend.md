@@ -80,13 +80,23 @@ the KB skills to cite and the entry count. A background task then:
 4. **Select** (`heavy`): final N, non-redundant, ranked, with passage citations.
 5. **Write** (`heavy`, 10 entries per call): LaTeX formula, explanation, special cases.
 Heavy calls: N/10 + 2 (5 for 30 entries); usage rows `handout:plan|select|write`, session `admin:handouts`.
-The writer model is `HANDOUT_MODEL` (default `heavy`). At most 2 run at once; a restart marks running ones failed.
+The writer model is `HANDOUT_MODEL` (default `heavy`). At most 2 run at once; a restart marks running ones failed
+("Interrupted… press Resume").
+
+Progress log + resume (2026-12-04): every step appends a line to `handouts.log` (JSON list `{t, msg, level}`: web
+queries/pages, plan size, per-candidate KB hits and books, each heavy call's model/tokens/seconds/retries, failures),
+shown live under **Log** in the panel and kept after reloads/restarts. After each stage the job saves `handouts.ckpt`
+(`research`, `cands`, `passages`, `fin`, `written` entry numbers); **Resume** reruns only the unfinished steps and
+write batches. The checkpoint is cleared when the handout is done; the API only reports `resumable`.
 
 - `POST /api/handouts` `{exam, subject, focus?, skills?, count=30 (5-50), web=true}` → handout row (status `queued`)
 - `GET /api/handouts` → `{handouts: [...], web_search}`; `GET /api/handouts/{id}` → row with `entries`, `research`
 - `GET /api/handouts/{id}/markdown` → the Markdown file (attachment); `DELETE /api/handouts/{id}`
-- PDF: the UI opens `/agentcyto/admin/handouts/{id}/print?auto=1` (bare page, no app chrome, A4 print CSS,
-  KaTeX) and calls the browser's print dialog → "Save as PDF". No server-side PDF dependency.
+- `POST /api/handouts/{id}/resume` → continue a failed/interrupted handout from its checkpoint (409 if running/done)
+- PDF: the UI navigates **in the same tab** to `/agentcyto/admin/handouts/{id}/print?auto=1` (bare page, no app
+  chrome, A4 print CSS, KaTeX, ← Back button) and calls the browser's print dialog → "Save as PDF". It must not open
+  a new tab: the admin token is in per-tab `sessionStorage`, so a `target=_blank rel=noreferrer` tab got
+  "Admin sign-in required" (bug fixed 2026-12-04). No server-side PDF dependency.
 
 ### Books from PDF API (`bff/pdf_admin.py` + `app.py`, admin only)
 Admin page → **Books from PDF**. OCR runs in the `pdfworker` container (Chandra on RunPod; plan in the workspace

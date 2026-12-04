@@ -289,6 +289,8 @@ class DB:
                 "ALTER TABLE messages ADD COLUMN meta TEXT",           # JSON: retrieval hits, trace, thinking
                 "ALTER TABLE messages ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",  # compressed/cleared out of context
                 "ALTER TABLE kb_documents ADD COLUMN skill TEXT",       # top-level KB folder (physics, history, ...)
+                "ALTER TABLE handouts ADD COLUMN log TEXT",            # JSON list of {t, msg, level} progress lines
+                "ALTER TABLE handouts ADD COLUMN ckpt TEXT",           # JSON checkpoint so an interrupted run resumes
             ):
                 try:
                     c.execute(ddl)
@@ -914,7 +916,7 @@ class DB:
         return {r[0]: r[1] for r in rows}
 
     # -- handouts --------------------------------------------------------- #
-    _HANDOUT_JSON = ("params", "research", "entries")
+    _HANDOUT_JSON = ("params", "research", "entries", "log", "ckpt")
 
     def handout_create(self, hid: str, exam: str, subject: str, params: dict, created_by: str | None) -> None:
         now = time.time()
@@ -940,6 +942,13 @@ class DB:
                 d[k] = json.loads(d[k])
         return d
 
+    def handout_log(self, hid: str, msg: str, level: str = "info") -> None:
+        """Append one progress line (kept in the row, so it survives reloads and restarts)."""
+        line = json.dumps({"t": time.time(), "msg": msg[:2000], "level": level}, ensure_ascii=False)
+        with self.conn() as c:
+            c.execute("UPDATE handouts SET log=json_insert(COALESCE(log,'[]'),'$[#]',json(?)), updated=? WHERE id=?",
+                      (line, time.time(), hid))
+
     def handout_get(self, hid: str) -> dict | None:
         with self.conn() as c:
             r = c.execute("SELECT * FROM handouts WHERE id=?", (hid,)).fetchone()
@@ -948,7 +957,8 @@ class DB:
     def handout_list(self, limit: int = 50) -> list[dict]:
         with self.conn() as c:
             rows = c.execute("SELECT id,exam,subject,params,status,stage,error,created_by,created,updated, "
-                             "json_array_length(entries) AS n_entries FROM handouts ORDER BY created DESC LIMIT ?",
+                             "json_array_length(entries) AS n_entries, ckpt IS NOT NULL AS resumable "
+                             "FROM handouts ORDER BY created DESC LIMIT ?",
                              (limit,)).fetchall()
         return [self._handout_row(r) for r in rows]
 
@@ -959,8 +969,9 @@ class DB:
     def handouts_mark_interrupted(self) -> None:
         """A restart kills running generations; mark them so the UI doesn't wait forever."""
         with self.conn() as c:
-            c.execute("UPDATE handouts SET status='error', error='Interrupted by a server restart.' "
-                      "WHERE status IN ('queued','running')")
+            c.execute("UPDATE handouts SET status='error', error='Interrupted by a server restart: press Resume.', "
+                      "log=json_insert(COALESCE(log,'[]'),'$[#]',json(?)) WHERE status IN ('queued','running')",
+                      (json.dumps({"t": time.time(), "msg": "Interrupted by a server restart.", "level": "error"}),))
 
 
 def clear_gateway_sessions(session_id: str) -> int:

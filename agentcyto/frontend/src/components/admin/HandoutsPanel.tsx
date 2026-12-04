@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ChevronDown, Download, FileDown, FileText, Globe, Loader2, NotebookPen, Sparkles, Trash2, X } from 'lucide-react'
-import { api, type Handout, type KbSkill } from '../../lib/api'
+import { AlertTriangle, ChevronDown, Download, FileDown, FileText, Globe, Loader2, NotebookPen, RotateCcw, ScrollText, Sparkles, Trash2, X } from 'lucide-react'
+import { api, type Handout, type HandoutLogLine, type KbSkill } from '../../lib/api'
 import { PREFIX } from '../../lib/prefix'
 import HandoutDocument, { fitFormulas } from './HandoutDocument'
 
@@ -16,6 +16,8 @@ function ago(ts: number) {
   return new Date(ts * 1000).toLocaleDateString()
 }
 
+// Opened in the SAME tab: the admin sign-in lives in this tab's sessionStorage, which a new tab
+// (target=_blank + noreferrer) doesn't get, so a new tab answered "Admin sign-in required".
 export function printUrl(id: string, auto = true) {
   return `${PREFIX}/admin/handouts/${encodeURIComponent(id)}/print${auto ? '?auto=1' : ''}`
 }
@@ -33,6 +35,7 @@ export default function HandoutsPanel({ skills, notify }: { skills: KbSkill[]; n
   const [busy, setBusy] = useState(false)
   const [viewing, setViewing] = useState<Handout | null>(null)
   const announced = useRef<Set<string>>(new Set())
+  const [logOpen, setLogOpen] = useState<Record<string, boolean>>({})
 
   const load = useCallback(async () => {
     try {
@@ -77,6 +80,15 @@ export default function HandoutsPanel({ skills, notify }: { skills: KbSkill[]; n
   const remove = async (h: Handout) => {
     if (!window.confirm(`Delete the ${h.subject} handout?`)) return
     try { await api.deleteHandout(h.id); setList((l) => l.filter((x) => x.id !== h.id)) } catch (e) { notify('err', (e as Error).message) }
+  }
+
+  const resume = async (h: Handout) => {
+    try {
+      const r = await api.resumeHandout(h.id)
+      setList((l) => l.map((x) => (x.id === h.id ? { ...x, ...r } : x)))
+      setLogOpen((o) => ({ ...o, [h.id]: true }))
+      notify('info', `Resuming the ${h.subject} handout from its last finished step.`)
+    } catch (e) { notify('err', (e as Error).message) }
   }
 
   const downloadMd = async (id: string) => {
@@ -145,25 +157,36 @@ export default function HandoutsPanel({ skills, notify }: { skills: KbSkill[]; n
           {list.length > 0 && (
             <ul className="space-y-2">
               {list.map((h) => (
-                <li key={h.id} className="flex items-center gap-3 p-3 rounded-2xl border border-surface-border bg-surface-base/40">
-                  <div className="w-9 h-9 rounded-xl bg-surface-border text-ink-300 flex items-center justify-center shrink-0">
-                    {h.status === 'running' || h.status === 'queued' ? <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
-                      : h.status === 'error' ? <AlertTriangle className="w-4 h-4 text-danger" /> : <FileText className="w-4 h-4" />}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-ink-50 truncate">{h.subject}{h.params?.focus ? ` · ${h.params.focus}` : ''}</div>
-                    <div className="text-[11px] text-ink-500 truncate">
-                      {h.exam} · {h.status === 'done' ? `${h.n_entries ?? h.entries?.length ?? 0} entries` : h.status === 'error' ? <span className="text-danger">{h.error}</span> : h.stage} · {ago(h.created)}
+                <li key={h.id} className="p-3 rounded-2xl border border-surface-border bg-surface-base/40">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-surface-border text-ink-300 flex items-center justify-center shrink-0">
+                      {h.status === 'running' || h.status === 'queued' ? <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                        : h.status === 'error' ? <AlertTriangle className="w-4 h-4 text-danger" /> : <FileText className="w-4 h-4" />}
                     </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-ink-50 truncate">{h.subject}{h.params?.focus ? ` · ${h.params.focus}` : ''}</div>
+                      <div className="text-[11px] text-ink-500 break-words">
+                        {h.exam} · {h.status === 'done' ? `${h.n_entries ?? h.entries?.length ?? 0} entries` : h.status === 'error' ? <span className="text-danger">{h.error}</span> : h.stage} · {ago(h.created)}
+                        {' · '}{h.params?.skills?.length ? `books: ${h.params.skills.join(', ')}` : 'books: all'}
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => remove(h)} className="btn-icon shrink-0" aria-label="Delete handout"><Trash2 className="w-4 h-4" /></button>
                   </div>
-                  {h.status === 'done' && (
-                    <div className="flex items-center gap-1 shrink-0">
+                  <div className="mt-2 flex flex-wrap items-center gap-1 sm:pl-12">
+                    {h.status === 'done' && (<>
                       <button type="button" onClick={() => openViewer(h.id)} className="btn-ghost !px-3 !py-1.5 text-xs">View</button>
-                      <a href={printUrl(h.id)} target="_blank" rel="noreferrer" className="btn-ghost !px-3 !py-1.5 text-xs flex items-center gap-1"><FileDown className="w-3.5 h-3.5" /> PDF</a>
+                      <a href={printUrl(h.id)} className="btn-ghost !px-3 !py-1.5 text-xs flex items-center gap-1"><FileDown className="w-3.5 h-3.5" /> PDF</a>
                       <button type="button" onClick={() => downloadMd(h.id)} className="btn-ghost !px-3 !py-1.5 text-xs flex items-center gap-1"><Download className="w-3.5 h-3.5" /> Markdown</button>
-                    </div>
-                  )}
-                  <button type="button" onClick={() => remove(h)} className="btn-icon shrink-0" aria-label="Delete handout"><Trash2 className="w-4 h-4" /></button>
+                    </>)}
+                    {h.status === 'error' && !!h.resumable && (
+                      <button type="button" onClick={() => resume(h)} className="btn-primary !px-3 !py-1.5 text-xs flex items-center gap-1"><RotateCcw className="w-3.5 h-3.5" /> Resume</button>
+                    )}
+                    <button type="button" onClick={() => setLogOpen((o) => ({ ...o, [h.id]: !(o[h.id] ?? isActive(h)) }))}
+                      className="btn-ghost !px-3 !py-1.5 text-xs flex items-center gap-1">
+                      <ScrollText className="w-3.5 h-3.5" /> {(logOpen[h.id] ?? isActive(h)) ? 'Hide log' : 'Log'}
+                    </button>
+                  </div>
+                  {(logOpen[h.id] ?? isActive(h)) && <HandoutLog id={h.id} live={isActive(h)} />}
                 </li>
               ))}
             </ul>
@@ -187,13 +210,50 @@ function Viewer({ h, onClose, onMarkdown }: { h: Handout; onClose: () => void; o
     <div className="fixed inset-0 z-50 flex flex-col bg-black/70 backdrop-blur-sm" onClick={onClose}>
       <div className="flex items-center gap-2 px-4 py-3 bg-surface-card border-b border-surface-border" onClick={(e) => e.stopPropagation()}>
         <div className="min-w-0 flex-1 text-sm font-medium text-ink-50 truncate">{h.subject} · {h.exam}</div>
-        <a href={printUrl(h.id)} target="_blank" rel="noreferrer" className="btn-primary !py-1.5 text-xs flex items-center gap-1"><FileDown className="w-3.5 h-3.5" /> PDF</a>
-        <button type="button" onClick={onMarkdown} className="btn-ghost !py-1.5 text-xs flex items-center gap-1"><Download className="w-3.5 h-3.5" /> Markdown</button>
-        <button type="button" onClick={onClose} className="btn-icon" aria-label="Close"><X className="w-4 h-4" /></button>
+        <a href={printUrl(h.id)} className="btn-primary !px-3 !py-1.5 text-xs flex items-center gap-1 shrink-0" aria-label="PDF"><FileDown className="w-3.5 h-3.5" /> PDF</a>
+        <button type="button" onClick={onMarkdown} className="btn-ghost !px-3 !py-1.5 text-xs flex items-center gap-1 shrink-0" aria-label="Markdown"><Download className="w-3.5 h-3.5" /><span className="hidden sm:inline"> Markdown</span><span className="sm:hidden">MD</span></button>
+        <button type="button" onClick={onClose} className="btn-icon shrink-0" aria-label="Close"><X className="w-4 h-4" /></button>
       </div>
       <div className="flex-1 overflow-y-auto ink-scroll p-3 md:p-8" onClick={(e) => e.stopPropagation()}>
         <div ref={ref} className="max-w-3xl mx-auto"><HandoutDocument h={h} /></div>
       </div>
+    </div>
+  )
+}
+
+const isActive = (h: Handout) => h.status === 'queued' || h.status === 'running'
+
+/** The job's persisted progress log (stored in the DB, so it survives reloads and server restarts). */
+function HandoutLog({ id, live }: { id: string; live: boolean }) {
+  const [lines, setLines] = useState<HandoutLogLine[] | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
+  useEffect(() => {
+    let stop = false
+    const pull = async () => {
+      try { const h = await api.handout(id); if (!stop) setLines(h.log || []) } catch { /* keep the last copy */ }
+    }
+    pull()
+    const t = live ? setInterval(pull, 3000) : undefined
+    return () => { stop = true; if (t) clearInterval(t) }
+  }, [id, live])
+  useEffect(() => {
+    if (box.current && stick.current) box.current.scrollTop = box.current.scrollHeight
+  }, [lines])
+  const t0 = lines?.[0]?.t ?? 0
+  const fmt = (t: number) => { const s = Math.round(t - t0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+  return (
+    <div ref={box} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24 }}
+      className="mt-2 max-h-72 overflow-y-auto ink-scroll rounded-xl bg-black/30 border border-surface-border p-2.5 font-mono text-[11px] leading-relaxed">
+      {lines === null ? <div className="text-ink-500">Loading log…</div>
+        : !lines.length ? <div className="text-ink-500">No log for this handout (made before logging existed).</div>
+        : lines.map((l, i) => (
+          <div key={i} className={`flex gap-2 ${l.level === 'error' ? 'text-danger' : l.level === 'warn' ? 'text-amber-400' : l.level === 'stage' ? 'text-ink-100 font-semibold' : 'text-ink-400'}`}>
+            <span className="text-ink-600 shrink-0 tabular-nums" title={new Date(l.t * 1000).toLocaleString()}>{fmt(l.t)}</span>
+            <span className="whitespace-pre-wrap break-words min-w-0">{l.msg}</span>
+          </div>
+        ))}
+      {live && <div className="text-ink-600 flex items-center gap-1 mt-1"><Loader2 className="w-3 h-3 animate-spin" /> working…</div>}
     </div>
   )
 }
