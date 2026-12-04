@@ -64,6 +64,11 @@ class PodFailed(RuntimeError):
     pass
 
 
+class PodStopped(PodFailed):
+    """Start aborted on purpose (kill switch / cancel / pause) or the pod was terminated from outside. Never
+    answered by deploying on the next GPU: that would re-bill right after someone stopped it."""
+
+
 def models_ok(api: str, timeout: float = 8) -> bool:
     try:
         with urllib.request.urlopen(api.rstrip("/") + "/models", timeout=timeout) as r:
@@ -85,7 +90,8 @@ class PodManager:
         return (pod.get("name") or "").startswith(self.prefix)
 
     # --- deploy + readiness ------------------------------------------------------------------------------
-    def start(self, gpu_pref: str | None = None) -> Pod:
+    def start(self, gpu_pref: str | None = None, should_stop=None) -> Pod:
+        stop = should_stop or (lambda: False)
         order = sorted(self.gpus, key=lambda g: g["id"] != gpu_pref) if gpu_pref else list(self.gpus)
         stock = {}
         try:
@@ -100,6 +106,8 @@ class PodManager:
             if stock and (not s or not s.get("stock")):
                 self.log(f"{g['id']}: no secure stock, skipping")
                 continue
+            if stop():
+                raise PodStopped("start cancelled")
             try:
                 p = self.rp.deploy(name=f"{self.prefix}-{int(time.time())}", gpu=g["id"], image=IMAGE,
                                    docker_args=docker_args(g["seqs"]))
@@ -109,8 +117,12 @@ class PodManager:
             pod = Pod(id=p["id"], gpu=g["id"], cost_per_hr=float(p.get("costPerHr") or 0), seqs=g["seqs"], pps=g["pps"])
             self.log(f"deployed {pod.id} on {pod.gpu} at ${pod.cost_per_hr:.2f}/h")
             try:
-                self.wait_ready(pod)
+                self.wait_ready(pod, stop)
                 return pod
+            except PodStopped as e:
+                self.log(f"{pod.id}: {e}; terminating, not trying another GPU")
+                self.terminate_verified(pod.id)
+                raise
             except PodFailed as e:
                 last = e
                 self.failures[g["id"]] = self.failures.get(g["id"], 0) + 1
@@ -118,14 +130,16 @@ class PodManager:
                 self.terminate_verified(pod.id)
         raise PodFailed(f"no GPU could be started ({last or 'no stock'})")
 
-    def wait_ready(self, pod: Pod) -> None:
+    def wait_ready(self, pod: Pod, should_stop=None) -> None:
         t0, since, seen_runtime = time.time(), None, False
         while True:
             el = time.time() - t0
+            if should_stop and should_stop():
+                raise PodStopped("start cancelled")
             acct = self.rp.account()
             cur = next((p for p in acct["pods"] if p["id"] == pod.id), None)
             if not cur:
-                raise PodFailed("pod vanished from the account")
+                raise PodStopped("pod vanished from the account (terminated outside the worker?)")
             rt = cur.get("runtime")
             if rt:
                 seen_runtime = True

@@ -13,3 +13,6 @@ repo/*
 
 agentcyto/state/*
 !agentcyto/state/.keep
+
+# PDF worker queue + job files (box-local)
+agentcyto/pdfwork/

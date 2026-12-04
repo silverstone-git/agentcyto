@@ -32,6 +32,7 @@ import byok
 import handouts
 import websearch
 import admin_gate
+import pdf_admin
 import tty_gate
 from admin_gate import require_kb_admin
 
@@ -320,6 +321,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="agentcyto BFF", lifespan=lifespan)
+app.include_router(pdf_admin.router)
 
 
 SERVICE_PATHS = {"/api/retrieve", "/api/kb/skills"}

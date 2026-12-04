@@ -14,8 +14,10 @@ WORKDIR /app
 COPY bff/requirements.txt ./
 RUN pip install -r requirements.txt
 
-COPY bff/app.py bff/db.py bff/kb.py bff/byok.py bff/retrieval.py bff/websearch.py bff/handouts.py bff/admin_gate.py bff/tty_gate.py bff/modes.yaml ./
+COPY bff/app.py bff/db.py bff/kb.py bff/byok.py bff/retrieval.py bff/websearch.py bff/handouts.py bff/admin_gate.py bff/pdf_admin.py bff/tty_gate.py bff/modes.yaml ./
 COPY scripts/kb_enrich.py ./scripts/
+# stdlib-only parts of the PDF worker (store, RunPod client, pod manager); the OCR runs in the pdfworker container
+COPY pdfworker/__init__.py pdfworker/store.py pdfworker/runpod.py pdfworker/pods.py ./pdfworker/
 COPY ui/ ./ui/
 
 RUN useradd --create-home --uid "${APP_UID}" app \

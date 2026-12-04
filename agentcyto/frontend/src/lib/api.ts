@@ -278,6 +278,16 @@ export const api = {
   kbUploadFile,
   kbEnrich: (model: string) => apiPost('kb/enrich', { model }),
 
+  pdfAccount: () => apiGet('pdf/account') as Promise<PdfAccount>,
+  pdfSaveKey: (key: string) => apiJson('pdf/key', { method: 'PUT', body: JSON.stringify({ key }) }) as Promise<{ key: PdfKeyStatus; balance: number; spend_per_hr: number }>,
+  pdfRemoveKey: () => apiDelete('pdf/key') as Promise<{ key: PdfKeyStatus }>,
+  pdfKill: () => apiPost('pdf/kill', {}) as Promise<PdfKillResult>,
+  pdfPause: () => apiPost('pdf/pause', {}),
+  pdfResume: () => apiPost('pdf/resume', {}),
+  pdfJobs: () => apiGet('pdf/jobs') as Promise<{ jobs: PdfJob[] }>,
+  pdfJob: (id: string) => apiGet(`pdf/jobs/${encodeURIComponent(id)}`) as Promise<PdfJobDetail>,
+  pdfCancel: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/cancel`, {}),
+  pdfRetry: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/retry`, {}),
   handouts: () => apiGet('handouts') as Promise<{ handouts: Handout[]; web_search: boolean }>,
   handout: (id: string) => apiGet(`handouts/${encodeURIComponent(id)}`) as Promise<Handout>,
   createHandout: (body: HandoutRequest) => apiPost('handouts', body) as Promise<Handout>,
@@ -341,4 +351,33 @@ export async function kbUploadFile(skill: string, name: string, file: Blob, onPr
     onProgress?.(file.size ? offset / file.size : 1)
   } while (offset < file.size)
   return result as { status: string; file_name: string; size: number; doc_id: string; replaced: boolean }
+}
+
+export type PdfKeyStatus = { set: boolean; last4: string | null; updated: number | null }
+export type PdfWarning = { code: string; level: string; message: string; action_label: string; auto: boolean }
+export type PdfPod = { id: string; gpu: string; api: string | null; pps: number; seqs: number; cost_per_hr: number }
+export type PdfAccount = {
+  key: PdfKeyStatus
+  worker_online: boolean
+  status_at: number | null
+  paused: boolean
+  kill_pending: boolean
+  status: {
+    no_key?: boolean; balance?: number | null; spend_per_hr?: number | null; pps?: number | null; eta_min?: number | null
+    warnings?: PdfWarning[]; pod?: PdfPod | null; spent_today?: number; other_pods?: { id: string; name?: string; costPerHr?: number }[]
+  }
+  live?: { balance: number; spend_per_hr: number; pods: { id: string; name?: string; costPerHr?: number; ours: boolean }[] }
+  live_error?: string
+}
+export type PdfKillResult = { cancelled: number; terminated: string[]; still_billing: string[]; foreign: string[]; verified: boolean; note?: string; spend_per_hr?: number }
+export type PdfJob = {
+  id: string; file_name: string; pages: number; pages_done: number; skill: string | null; status: string; stage_detail: string | null
+  est_usd: number | null; spent_usd: number; error: string | null; cancel_requested: number; created: number; updated: number
+  options: Record<string, unknown>
+  result: { pages?: number; headings?: number; flagged?: number; unrepaired?: number; spent_usd?: number } | null
+}
+export type PdfJobDetail = PdfJob & {
+  chunks: { start: number; end: number; status: string; attempts: number; seconds: number | null }[]
+  flags: { page: number; kind: string; detail: string; action: string | null }[]
+  events: { at: number; msg: string }[]
 }

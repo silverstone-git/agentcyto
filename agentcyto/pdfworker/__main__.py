@@ -31,8 +31,9 @@ from .worker import Config, Worker, estimate
 
 def _key() -> str:
     k = os.environ.get("RUNPOD_API_KEY", "")
-    if not k and os.environ.get("RUNPOD_KEY_FILE"):
-        m = re.search(r"rpa_[A-Za-z0-9_]+", Path(os.environ["RUNPOD_KEY_FILE"]).read_text(encoding="utf-8"))
+    f = Path(os.environ.get("RUNPOD_KEY_FILE") or "/nonexistent")
+    if not k and f.is_file():
+        m = re.search(r"rpa_[A-Za-z0-9_]+", f.read_text(encoding="utf-8"))
         k = m.group(0) if m else ""
     return k
 
@@ -102,8 +103,8 @@ def main() -> int:
             print(f"{j['id']} {j['status']:10s} {j['pages_done']}/{j['pages']} {j['file_name']}  {j['stage_detail'] or ''}"
                   f"{'  ERROR ' + j['error'] if j['error'] else ''}")
         return 0
-    rp = RunPod(_key())
     if a.cmd == "kill":
+        rp = RunPod(_key())
         store.kv_set("kill", True)          # a running worker applies it on its next tick
         res = PodManager(rp, timing=_timing()).kill_all()
         store.cancel(None)
@@ -111,8 +112,8 @@ def main() -> int:
         print(json.dumps({**res, "spend_per_hr": acct["spend_per_hr"], "balance": acct["balance"]}))
         return 0 if not res["still_billing"] else 2
     cfg = Config(work_dir=work, poll_s=a.poll, idle_terminate_s=a.idle, gpu_pref=a.gpu, timing=_timing(),
-                 settings=Settings(daily_cap_usd=a.daily_cap), once=a.once)
-    w = Worker(store, rp, cfg)
+                 settings=Settings(daily_cap_usd=a.daily_cap), once=a.once, key_loader=_key)
+    w = Worker(store, None, cfg)
     try:
         w.run()
     except KeyboardInterrupt:

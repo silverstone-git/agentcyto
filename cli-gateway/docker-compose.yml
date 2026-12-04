@@ -77,8 +77,13 @@ services:
       KB_SOURCE_DIR: /kb-source
       KB_DEFAULT_SKILL: ${KB_DEFAULT_SKILL:-physics}
       OUTSIE_URL: ${OUTSIE_URL:-https://outsie.aryan.cfd}
+      PDFWORK: /pdfwork
+      RUNPOD_KEY_FILE: /pdf-secrets/runpod.key
     volumes:
       - ../agentcyto/state:/state
+      # Books from PDF: the worker's queue/status + job files, and the RunPod key (written by the admin page).
+      - ../agentcyto/pdfwork:/pdfwork
+      - ./secrets/pdfworker:/pdf-secrets
       - gateway-state:/gateway-state
       - ${WORKSPACE_DIR:-./workspace}:/workspaces
       # Knowledge Bank source. Each top-level folder is a skill: repo/physics, repo/history, ...
@@ -99,6 +104,24 @@ services:
       timeout: 15s
       retries: 3
       start_period: 20s
+
+  # PDF -> Markdown worker (agentcyto/pdfworker, AGENTCYTO_PDF_INGESTION_PLAN.md). No gateway key, no admin
+  # rights, no ports. Without a RunPod key (saved from the admin page) it idles and nothing can bill.
+  pdfworker:
+    build:
+      context: ../agentcyto
+      dockerfile: pdfworker/Dockerfile
+      args:
+        APP_UID: ${APP_UID:-1001}
+    image: agentcyto-pdfworker:local
+    volumes:
+      - ../agentcyto/pdfwork:/pdfwork
+      - ./secrets/pdfworker:/pdf-secrets:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    mem_limit: ${PDFWORKER_MEM_LIMIT:-1g}
+    restart: unless-stopped
 
   # On-demand tool container: logins, key checks, smoke tests.
   #   docker compose run --rm cli <command>

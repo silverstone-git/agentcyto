@@ -13,11 +13,12 @@ import threading
 import time
 import zipfile
 from dataclasses import dataclass
+from typing import Callable
 from pathlib import Path
 
 from . import ocr
 from .monitor import Monitor, Settings, read_metrics
-from .pods import Pod, PodFailed, PodManager, Timing
+from .pods import Pod, PodFailed, PodManager, PodStopped, Timing
 from .runpod import RunPod, RunPodError
 from .store import Store
 
@@ -36,6 +37,7 @@ class Config:
     settings: Settings | None = None
     once: bool = False               # exit when the queue is empty (CLI / tests) instead of waiting for jobs
     gpus: list[dict] | None = None   # override the GPU table (tests)
+    key_loader: Callable[[], str] | None = None   # re-read every tick: no key -> idle; a new key -> new client
 
 
 def estimate(pages: int, gpu_pps: float = 0.28, usd_per_hr: float = 0.72) -> dict:
@@ -44,7 +46,7 @@ def estimate(pages: int, gpu_pps: float = 0.28, usd_per_hr: float = 0.72) -> dic
 
 
 class Worker:
-    def __init__(self, store: Store, rp: RunPod, cfg: Config, log=None):
+    def __init__(self, store: Store, rp: RunPod | None, cfg: Config, log=None):
         self.store, self.rp, self.cfg = store, rp, cfg
         self.name = f"{socket.gethostname()}-{os.getpid()}"
         self._log = log or (lambda m: print(time.strftime("%H:%M:%S"), m, flush=True))
@@ -57,6 +59,7 @@ class Worker:
         self.paused = False
         self.job_id: str | None = None
         self.images_off = False
+        self._key = rp._key if rp else ""
 
     def log(self, msg: str) -> None:
         self._log(msg)
@@ -95,9 +98,14 @@ class Worker:
     def ensure_pod(self) -> Pod:
         if self.pod and self.pod.api:
             return self.pod
-        self.pod = self.pm.start(self.cfg.gpu_pref)
+        self.pod = self.pm.start(self.cfg.gpu_pref, should_stop=self._stop_requested)
         self.store.put_pod(self.pod, "ready")
         return self.pod
+
+    def _stop_requested(self) -> bool:
+        """Kill switch, pause or a cancelled job: checked while a pod boots, so nothing new gets deployed."""
+        return bool(self.store.kv_get("kill") or self.store.kv_get("paused")
+                    or (self.job_id and self.store.cancelled(self.job_id)))
 
     def drop_pod(self, why: str) -> None:
         if not self.pod:
@@ -141,7 +149,7 @@ class Worker:
         return st
 
     # --- main loop -----------------------------------------------------------------------------------------------
-    def run(self) -> None:
+    def _reconcile(self) -> None:
         active = {p["pod_id"] for p in self.store.pods(active_only=True)}
         try:
             for pid in self.pm.reconcile(set()):          # a fresh worker owns no pod: every one of ours is an orphan
@@ -150,8 +158,36 @@ class Worker:
             self.log(f"reconcile failed: {e}")
         for pid in active:
             self.store.pod_gone(pid, True)
+
+    def _key_ready(self) -> bool:
+        """Picks up a key saved/replaced/removed in the admin page. Without a key nothing can bill: idle."""
+        if not self.cfg.key_loader:
+            return self.rp is not None
+        k = self.cfg.key_loader()
+        if k != self._key:
+            if self.pod:
+                self.drop_pod("RunPod key changed")
+            self._key = k
+            self.rp = RunPod(k) if k else None
+            self.pm.rp = self.rp
+            self.account, self._acct_at = None, 0.0
+            self.log("RunPod key " + ("loaded" if k else "removed"))
+            if k:
+                self._reconcile()
+        if not self.rp:
+            self.store.kv_set("status", {"no_key": True, "warnings": [], "at": time.time(), "paused": self.paused})
+        return self.rp is not None
+
+    def run(self) -> None:
+        if self._key_ready():
+            self._reconcile()
         idle_since = None
         while True:
+            if not self._key_ready():
+                if self.cfg.once:
+                    return
+                time.sleep(self.cfg.poll_s)
+                continue
             if self.store.kv_get("kill"):
                 self.kill_switch()
                 self.store.kv_set("kill", False)
@@ -181,6 +217,14 @@ class Worker:
             self.job_id = job["id"]
             try:
                 self.process(job)
+            except PodStopped as e:
+                self.log(f"job {job['id']}: GPU start stopped ({e})")
+                if self.store.cancelled(job["id"]) or self.store.kv_get("kill"):
+                    self.store.update(job["id"], status="cancelled", stage_detail="cancelled")
+                elif self.store.kv_get("paused"):
+                    self.store.update(job["id"], status="queued", worker=None, stage_detail="paused")
+                else:
+                    self.store.update(job["id"], status="error", error=f"GPU pod stopped: {e}"[:500])
             except Exception as e:  # noqa: BLE001 - a job error must never leave a pod billing
                 self.log(f"job {job['id']} failed: {type(e).__name__}: {e}")
                 self.store.update(job["id"], status="error", error=f"{type(e).__name__}: {e}"[:500])
