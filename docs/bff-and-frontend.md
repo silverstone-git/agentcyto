@@ -97,7 +97,8 @@ Admin page → **Books from PDF**. OCR runs in the `pdfworker` container (Chandr
 Phase 3, adding a finished book (status `ready`) to the KB:
 - `GET /api/pdf/jobs/{id}/preview?cleaner=generic|textbook` → `{stats, outline, sample, cleaners, cleaner,
   suggested_title, suggested_file, skill, document_id}`. Cleaners live in `pdfworker/ocr.py` (`CLEANERS`) and
-  run on the worker's `result/<stem>.raw.md` (fetched from the R2 zip if local files are gone).
+  run on the worker's `result/<stem>.raw.md` (kept after R2 archiving, which only drops `out/`, `repair/`, the
+  zip and the PDF; jobs older than G3 fall back to `result/<stem>.md`; 410 if neither exists).
 - `POST /api/pdf/jobs/{id}/ingest` `{skill, file_name, title, cleaner, replace=false}` writes
   `<KB_SOURCE_DIR>/<skill>/<file_name>.md` with `<!-- kb-title: … -->` on line 1 (pins the document title) and
   ingests that one file. If the file already exists → 409 `{exists: true}` and the UI asks "Replace?"; with
