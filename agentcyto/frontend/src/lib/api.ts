@@ -29,14 +29,15 @@ async function apiJson(path: string, options: RequestInit = {}): Promise<any> {
   })
   await checkAdminExpired(res)
   if (!res.ok) {
-    let detail = res.statusText
+    let detail: any = res.statusText
     try {
       const body = await res.json()
       detail = body.detail || detail
     } catch (_) {
       /* keep statusText */
     }
-    throw new Error(detail)
+    const msg = typeof detail === 'string' ? detail : (detail?.message || JSON.stringify(detail))
+    throw Object.assign(new Error(msg), { status: res.status, detail })
   }
   if (res.status === 204) return null
   return res.json()
@@ -292,6 +293,9 @@ export const api = {
   pdfZip: (id: string) => apiGet(`pdf/jobs/${encodeURIComponent(id)}/zip`) as Promise<{ url: string; expires_in: number }>,
   pdfCancel: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/cancel`, {}),
   pdfRetry: (id: string) => apiPost(`pdf/jobs/${encodeURIComponent(id)}/retry`, {}),
+  pdfPreview: (id: string, cleaner: string) => apiGet(`pdf/jobs/${encodeURIComponent(id)}/preview?cleaner=${encodeURIComponent(cleaner)}`) as Promise<PdfPreview>,
+  pdfIngest: (id: string, body: { skill: string; file_name: string; title?: string; cleaner: string; replace: boolean }) =>
+    apiPost(`pdf/jobs/${encodeURIComponent(id)}/ingest`, body) as Promise<{ status: string; document_id: string; skill: string; file_name: string; title: string; nodes: number; replaced: boolean }>,
   handouts: () => apiGet('handouts') as Promise<{ handouts: Handout[]; web_search: boolean }>,
   handout: (id: string) => apiGet(`handouts/${encodeURIComponent(id)}`) as Promise<Handout>,
   createHandout: (body: HandoutRequest) => apiPost('handouts', body) as Promise<Handout>,
@@ -378,12 +382,19 @@ export type PdfJob = {
   id: string; file_name: string; pages: number; pages_done: number; skill: string | null; status: string; stage_detail: string | null
   est_usd: number | null; spent_usd: number; error: string | null; cancel_requested: number; created: number; updated: number
   options: Record<string, unknown>
-  result: { pages?: number; headings?: number; flagged?: number; unrepaired?: number; spent_usd?: number; zip_ready?: boolean; archived_at?: number | null } | null
+  result: { pages?: number; headings?: number; flagged?: number; unrepaired?: number; spent_usd?: number; zip_ready?: boolean; archived_at?: number | null
+    document_id?: string | null; kb_skill?: string | null; kb_file?: string | null; kb_title?: string | null; kb_cleaner?: string | null; ingested_at?: number | null } | null
 }
 export type PdfJobDetail = PdfJob & {
   chunks: { start: number; end: number; status: string; attempts: number; seconds: number | null }[]
   flags: { page: number; kind: string; detail: string; action: string | null }[]
   events: { at: number; msg: string }[]
+}
+
+export type PdfPreview = {
+  cleaner: string; cleaners: string[]; outline: { level: number; title: string }[]
+  stats: { pages: number; equations: number; display_equations: number; figures: number; chars: number; headings?: number; flagged?: number; unrepaired?: number }
+  sample: string; suggested_file: string; suggested_title: string; skill: string | null; document_id: string | null
 }
 
 /** PDF upload for Books from PDF: 512 KB pieces through the bff (nginx's 1 MB body limit), then the job. */

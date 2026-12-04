@@ -891,6 +891,66 @@ async def kb_delete_file(skill: str, name: str, _admin: str = Depends(require_kb
     return {"status": "deleted", "documents_removed": removed}
 
 
+class BookIngestIn(BaseModel):
+    skill: str
+    file_name: str
+    title: str | None = Field(None, max_length=200)
+    cleaner: str = "generic"
+    replace: bool = False
+
+
+@app.post("/api/pdf/jobs/{jid}/ingest")
+async def pdf_job_ingest(jid: str, body: BookIngestIn, _admin: str = Depends(require_kb_admin)):
+    """Add a finished PDF book to the Knowledge Bank: write repo/<skill>/<file_name> (cleaned with the chosen
+    cleaner, display title pinned on line 1) and ingest it. Replacing an existing file keeps its document id.
+    Lives here, not in pdf_admin, because it needs the KB helpers of this module."""
+    if not pdf_admin.enabled():
+        raise HTTPException(404, "PDF ingestion is not enabled.")
+    st = pdf_admin.store()
+    j = st.job(jid)
+    if not j:
+        raise HTTPException(404, "job not found")
+    _check_skill(body.skill)
+    _writable()
+    _require_idle()
+    text = await asyncio.to_thread(pdf_admin.book_text, j, body.cleaner)
+    kb = get_kb(db)
+    d = kb.skill_dir(body.skill) or Path(KB_SOURCE_DIR) / body.skill
+    path = _check_file(d, body.file_name)       # validate before creating a new skill folder
+    d.mkdir(exist_ok=True)
+    if path.exists() and not body.replace:
+        raise HTTPException(409, {"exists": True, "message": f"{body.skill}/{path.name} already exists — replace it?"})
+    title = re.sub(r"\s+", " ", (body.title or "").replace("-->", "")).strip()
+    content = (f"<!-- kb-title: {title} -->\n" if title else "") + text
+    ingestion_id = uuid.uuid4().hex
+
+    def run() -> str:
+        tmp = d / f".book-{jid}.part"
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+        INGEST_PROGRESS[ingestion_id] = {"total": 1, "done": 0, "current": path.name, "failed": 0}
+        try:
+            return kb.ingest_file(path, force=True)
+        finally:
+            INGEST_PROGRESS.pop(ingestion_id, None)
+
+    replaced = path.exists()
+    task = asyncio.create_task(asyncio.to_thread(run))
+    _kb_tasks[ingestion_id] = task
+    task.add_done_callback(lambda t: _kb_tasks.pop(ingestion_id, None))
+    result = await task
+    doc_id = _doc_id_from_path(path)
+    doc = kb.db.kb_get_document(doc_id)
+    if result == "failed" or not doc:
+        st.event(jid, f"Adding to the Knowledge Bank failed ({body.skill}/{path.name})")
+        raise HTTPException(500, (doc or {}).get("error") or "Ingestion failed — see the Knowledge Bank page.")
+    pdf_admin.merge_result(jid, document_id=doc_id, kb_skill=body.skill, kb_file=path.name, kb_title=doc.get("title"),
+                           kb_cleaner=body.cleaner, ingested_at=time.time(), _cols={"status": "ingested"})
+    st.event(jid, f"{'Replaced' if replaced else 'Added'} in the Knowledge Bank as {body.skill}/{path.name}")
+    return {"status": "ingested", "document_id": doc_id, "skill": body.skill, "file_name": path.name,
+            "title": doc.get("title"), "nodes": doc.get("node_count"), "replaced": replaced}
+
+
 @app.get("/api/kb/status")
 async def kb_status():
     kb = get_kb(db)

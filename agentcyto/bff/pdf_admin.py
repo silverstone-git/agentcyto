@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -27,6 +28,7 @@ from pydantic import BaseModel, Field
 import r2
 
 from admin_gate import require_kb_admin
+from pdfworker.ocr import CLEANERS, outline as md_outline, stats as md_stats
 from pdfworker.pods import PodManager, Timing
 from pdfworker.runpod import RunPod, RunPodError
 from pdfworker.store import TERMINAL, Store
@@ -44,6 +46,7 @@ UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 router = APIRouter(prefix="/api/pdf")
 _store: Store | None = None
+RESULT_LOCK = threading.Lock()    # read-modify-write of a job's result (archiver thread vs. KB ingest)
 
 
 def enabled() -> bool:
@@ -87,8 +90,64 @@ def _job_view(j: dict) -> dict:
     j.pop("pdf_path", None)                       # server paths stay server-side
     r = j.get("result") or {}
     j["result"] = r and {**{k: r.get(k) for k in ("pages", "markers", "headings", "flagged", "unrepaired", "spent_usd")},
-                         "zip_ready": bool(r.get("r2_zip")), "archived_at": r.get("archived_at")}
+                         "zip_ready": bool(r.get("r2_zip")), "archived_at": r.get("archived_at"),
+                         **{k: r.get(k) for k in ("document_id", "kb_skill", "kb_file", "kb_title", "kb_cleaner",
+                                                  "ingested_at")}}
     return j
+
+
+def merge_result(jid: str, **fields) -> dict:
+    """Merge fields into a job's result (and optionally set other columns via _cols)."""
+    st = store()
+    cols = fields.pop("_cols", {})
+    with RESULT_LOCK:
+        r = (st.job(jid) or {}).get("result") or {}
+        r = {**r, **fields}
+        st.update(jid, result=r, **cols)
+    return r
+
+
+# --- books: preview + text for "Add to Knowledge Base" (the ingest endpoint itself lives in app.py) ----------
+
+def book_text(j: dict, cleaner: str = "generic") -> str:
+    """The cleaned Markdown of a finished job. New jobs keep the raw merge (<stem>.raw.md); older ones only
+    the generic-cleaned <stem>.md, which the textbook cleaner can still run over."""
+    if cleaner not in CLEANERS:
+        raise HTTPException(400, f"cleaner must be one of {', '.join(CLEANERS)}")
+    if j["status"] not in ("ready", "ingested"):
+        raise HTTPException(409, f"This book isn't finished yet ({j['status']}).")
+    rdir = PDFWORK / j["id"] / "result"
+    raw = rdir / f"{j['stem']}.raw.md"
+    if raw.is_file():
+        return CLEANERS[cleaner](raw.read_text(encoding="utf-8", errors="replace"))
+    gen = rdir / f"{j['stem']}.md"
+    if not gen.is_file():
+        raise HTTPException(410, "This book's Markdown is no longer on the server.")
+    t = gen.read_text(encoding="utf-8", errors="replace")
+    return t if cleaner == "generic" else CLEANERS[cleaner](t)
+
+
+def suggest_file(stem: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")[:120] or "book"
+    return base + ".md"
+
+
+@router.get("/jobs/{jid}/preview")
+async def job_preview(jid: str, cleaner: str = "generic", _admin: str = Depends(require_kb_admin)):
+    st = store()
+    j = st.job(jid)
+    if not j:
+        raise HTTPException(404, "job not found")
+    text = await asyncio.to_thread(book_text, j, cleaner)
+    ol = md_outline(text)
+    r = j.get("result") or {}
+    return {"cleaner": cleaner, "cleaners": list(CLEANERS), "outline": ol,
+            "stats": {**md_stats(text), "headings": sum(1 for _ in re.finditer(r"(?m)^#{1,6} ", text)),
+                      "flagged": len(st.flags(jid)), "unrepaired": r.get("unrepaired")},
+            "sample": text[:3000], "suggested_file": r.get("kb_file") or suggest_file(j["stem"]),
+            "suggested_title": r.get("kb_title") or next((h["title"] for h in ol if h["level"] == 1),
+                                                         j["stem"].replace("_", " ")),
+            "skill": r.get("kb_skill") or j.get("skill"), "document_id": r.get("document_id")}
 
 
 def _kill(rp: RunPod) -> dict:
@@ -391,7 +450,7 @@ def archive_once() -> int:
     st, n = store(), 0
     for j in st.jobs(200):
         r = j.get("result") or {}
-        if j["status"] != "ready" or r.get("r2_zip") or not r.get("zip"):
+        if j["status"] not in ("ready", "ingested") or r.get("r2_zip") or not r.get("zip"):
             continue
         z, pdf = Path(r["zip"]), Path(j["pdf_path"] or "")
         base = f"{r2.PREFIX}{j['id']}/"
@@ -408,8 +467,8 @@ def archive_once() -> int:
         z.unlink(missing_ok=True)
         if pdf.is_file():
             pdf.unlink()
-        st.update(j["id"], result={**r, "r2_zip": base + z.name, "r2_pdf": base + pdf.name if pdf.name else None,
-                                   "archived_at": time.time()})
+        merge_result(j["id"], r2_zip=base + z.name, r2_pdf=base + pdf.name if pdf.name else None,
+                     archived_at=time.time())
         st.event(j["id"], "archived to R2 (zip + original PDF); local OCR files removed")
         n += 1
     return n

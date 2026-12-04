@@ -116,6 +116,9 @@ def is_junk_node(text: str, trail: list[str]) -> bool:
 MAX_NODE_CONTENT = 200_000
 
 
+_TITLE_PIN = re.compile(r"\A<!-- kb-title: (.{1,300}?) -->[ \t]*$", re.M)
+
+
 def _doc_id_from_path(path: Path) -> str:
     """Stable doc id derived from the file name (stem, lowercased, alnum+dash). Documents of the
     default skill keep their historical bare ids; other skills are prefixed ("history-ncert-class7")
@@ -700,6 +703,14 @@ class KB:
         if existing:
             self.db.kb_delete_document(doc_id)
 
+        # A first line "<!-- kb-title: X -->" (written by the PDF books "Add to Knowledge Base") pins the
+        # display title; blanked (not removed) so node line numbers still match the file.
+        pinned = None
+        tm = _TITLE_PIN.match(text)
+        if tm:
+            pinned = tm.group(1).strip()[:200] or None
+            text = text[tm.end():]  # the marker line stays as an empty line 1
+
         # Parse
         state = parse_document(doc_id, str(path), text)
 
@@ -709,7 +720,7 @@ class KB:
             if n["type"] == "chapter" and n["title"]:
                 title = n["title"]
                 break
-        title = self._pick_title(path, title, doc_id)
+        title = pinned or self._pick_title(path, title, doc_id)
 
         now = time.time()
         # Upsert document

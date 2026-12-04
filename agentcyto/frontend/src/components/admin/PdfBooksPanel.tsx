@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, Download, FileScan, KeyRound, Loader2, OctagonX, Pause, Play, RotateCcw, Trash2, Upload, X } from 'lucide-react'
-import { api, pdfUpload, type KbSkill, type PdfAccount, type PdfJob, type PdfJobDetail } from '../../lib/api'
+import { AlertTriangle, BookOpen, Check, ChevronDown, Download, FileScan, KeyRound, Library, Loader2, OctagonX, Pause, Play, RotateCcw, Trash2, Upload, X } from 'lucide-react'
+import { api, pdfUpload, type KbSkill, type PdfAccount, type PdfJob, type PdfJobDetail, type PdfPreview } from '../../lib/api'
 
 type Notify = (kind: 'ok' | 'err' | 'info', text: string) => void
 
@@ -17,6 +17,115 @@ function ago(ts: number | null | undefined) {
 
 const MAX_MB = 300
 
+/** Preview a finished book (outline, stats, sample) and add it to the Knowledge Bank. */
+function BookIngestModal({ job, skills, notify, onClose, onDone }: {
+  job: PdfJob; skills: KbSkill[]; notify: Notify; onClose: () => void; onDone: () => void
+}) {
+  const r = job.result ?? {}
+  const [cleaner, setCleaner] = useState(r.kb_cleaner || 'generic')
+  const [pv, setPv] = useState<PdfPreview | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [title, setTitle] = useState(r.kb_title || '')
+  const [skill, setSkill] = useState(r.kb_skill || job.skill || '')
+  const [file, setFile] = useState(r.kb_file || '')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    setPv(null); setErr(null)
+    api.pdfPreview(job.id, cleaner).then((p) => {
+      if (!live) return
+      setPv(p)
+      setTitle((t) => t || p.suggested_title)
+      setFile((f) => f || p.suggested_file)
+      setSkill((s) => s || p.skill || '')
+    }).catch((e) => { if (live) setErr((e as Error).message) })
+    return () => { live = false }
+  }, [job.id, cleaner])
+
+  const submit = async () => {
+    setBusy(true)
+    const body = { skill, file_name: file.trim(), title: title.trim() || undefined, cleaner }
+    try {
+      let res
+      try { res = await api.pdfIngest(job.id, { ...body, replace: false }) } catch (e) {
+        const x = e as Error & { status?: number; detail?: { exists?: boolean; message?: string } }
+        if (x.status !== 409 || !x.detail?.exists) throw e
+        if (!window.confirm(x.detail.message || 'This file already exists. Replace it?')) return
+        res = await api.pdfIngest(job.id, { ...body, replace: true })
+      }
+      notify('ok', `${res.replaced ? 'Replaced' : 'Added'} "${res.title}" in ${res.skill}/${res.file_name}: ${res.nodes.toLocaleString()} sections, doc ${res.document_id}.`)
+      onDone()
+    } catch (e) { notify('err', (e as Error).message) } finally { setBusy(false) }
+  }
+
+  const s = pv?.stats
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="card max-w-3xl w-full max-h-[85vh] overflow-auto p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-2">
+          <BookOpen className="w-4 h-4 text-ink-400" />
+          <div className="flex-1 font-medium text-ink-100 truncate">{job.file_name}</div>
+          <button onClick={onClose}><X className="w-4 h-4 text-ink-400" /></button>
+        </div>
+        {r.document_id && (
+          <div className="text-xs text-emerald-400">In the Knowledge Bank as {r.kb_skill}/{r.kb_file} · doc {r.document_id}</div>
+        )}
+        {err ? <div className="text-sm text-red-400">{err}</div> : !pv ? (
+          <div className="text-sm text-ink-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Preparing preview…</div>
+        ) : (
+          <>
+            <div className="text-xs text-ink-400">
+              {s?.pages ?? '—'} pages · {(s?.chars ?? 0).toLocaleString()} characters · {s?.equations ?? 0} equations ({s?.display_equations ?? 0} display) · {s?.figures ?? 0} figures · {pv.outline.length} headings
+              {(s?.flagged ?? 0) > 0 && <span className="text-amber-300"> · {s?.flagged} flagged pages{s?.unrepaired ? `, ${s.unrepaired} unrepaired` : ''}</span>}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <div className="text-xs text-ink-500 mb-1">Outline</div>
+                <div className="text-xs text-ink-300 max-h-64 overflow-auto rounded bg-surface-border/30 p-2 space-y-0.5">
+                  {pv.outline.length === 0 ? <div className="text-ink-500">No headings found.</div> : pv.outline.map((h, i) => (
+                    <div key={i} className="truncate" style={{ paddingLeft: `${(h.level - 1) * 12}px` }}>{h.title}</div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-ink-500 mb-1">Start of the cleaned text</div>
+                <pre className="text-[11px] leading-relaxed text-ink-300 whitespace-pre-wrap max-h-64 overflow-auto rounded bg-surface-border/30 p-2">{pv.sample}</pre>
+              </div>
+            </div>
+          </>
+        )}
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="text-xs text-ink-500">Cleaner
+            <select value={cleaner} onChange={(e) => setCleaner(e.target.value)} className="field text-sm w-full mt-1">
+              {(pv?.cleaners ?? [cleaner]).map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-ink-500">Skill
+            <select value={skill} onChange={(e) => setSkill(e.target.value)} className="field text-sm w-full mt-1">
+              <option value="">Choose a skill…</option>
+              {skills.map((k) => <option key={k.skill} value={k.skill}>{k.title}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-ink-500">Display title
+            <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} className="field text-sm w-full mt-1" />
+          </label>
+          <label className="text-xs text-ink-500">File name
+            <input value={file} onChange={(e) => setFile(e.target.value)} className="field text-sm w-full mt-1 font-mono" />
+          </label>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button className="btn-ghost text-sm" onClick={onClose}>Close</button>
+          <button className="btn-primary text-sm inline-flex items-center gap-2" disabled={busy || !pv || !skill || !file.trim()} onClick={submit}>
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Library className="w-4 h-4" />}
+            {busy ? 'Adding…' : r.document_id ? 'Update in Knowledge Bank' : 'Add to Knowledge Bank'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** Books from PDF (Chandra OCR on RunPod): account + key, warnings, upload, jobs, ZIP, kill switch. */
 export default function PdfBooksPanel({ skills, notify }: { skills: KbSkill[]; notify: Notify }) {
   const [open, setOpen] = useState(false)
@@ -27,6 +136,7 @@ export default function PdfBooksPanel({ skills, notify }: { skills: KbSkill[]; n
   const [editingKey, setEditingKey] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [detail, setDetail] = useState<PdfJobDetail | null>(null)
+  const [ingestJob, setIngestJob] = useState<PdfJob | null>(null)
   const [skill, setSkill] = useState('')
   const [images, setImages] = useState(true)
   const [uploads, setUploads] = useState<{ name: string; frac: number; err?: string }[]>([])
@@ -246,6 +356,9 @@ export default function PdfBooksPanel({ skills, notify }: { skills: KbSkill[]; n
                             {j.status} · {j.stage_detail || `${j.pages_done}/${j.pages} pages`} · est {usd(j.est_usd)} · spent {usd(j.spent_usd)}
                             {j.error && <span className="text-red-400"> · {j.error}</span>}
                           </div>
+                          {j.result?.document_id && (
+                            <div className="text-xs text-emerald-400 truncate">Knowledge Bank: {j.result.kb_skill}/{j.result.kb_file} · doc {j.result.document_id}</div>
+                          )}
                           {ACTIVE.has(j.status) && j.pages > 0 && (
                             <div className="h-1 mt-1 rounded bg-surface-border overflow-hidden"><div className="h-full bg-brand-500" style={{ width: `${(100 * j.pages_done) / j.pages}%` }} /></div>
                           )}
@@ -254,6 +367,12 @@ export default function PdfBooksPanel({ skills, notify }: { skills: KbSkill[]; n
                           <button title="Start (accept the estimate)" className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-brand-500/15 text-brand-500"
                             onClick={() => { if (window.confirm(`Start ${j.file_name}? Estimated ${usd(j.est_usd)} for ${j.pages} pages.`)) act('job', () => api.pdfConfirm(j.id), 'Confirmed.') }}>
                             <Check className="w-3 h-3" /> Confirm {usd(j.est_usd)}
+                          </button>
+                        )}
+                        {(j.status === 'ready' || j.status === 'ingested') && (
+                          <button title={j.status === 'ingested' ? 'Preview / update in Knowledge Bank' : 'Preview / add to Knowledge Bank'}
+                            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-brand-500/15 text-brand-500" onClick={() => setIngestJob(j)}>
+                            <Library className="w-3 h-3" /> {j.status === 'ingested' ? 'In KB' : 'Add to KB'}
                           </button>
                         )}
                         {j.result?.zip_ready && (
@@ -297,6 +416,11 @@ export default function PdfBooksPanel({ skills, notify }: { skills: KbSkill[]; n
             </pre>
           </div>
         </div>
+      )}
+
+      {ingestJob && (
+        <BookIngestModal job={ingestJob} skills={skills} notify={notify} onClose={() => setIngestJob(null)}
+          onDone={() => { setIngestJob(null); load() }} />
       )}
     </div>
   )

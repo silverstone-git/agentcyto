@@ -247,6 +247,99 @@ def clean_for_kb(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
 
 
+_HEAD = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_SECNUM = re.compile(r"^\**\s*(\d{1,2})\.(\d{1,2})\s*\**\s+(.+?)\**$")
+_CHAP = re.compile(r"^\**\s*(?:chapter|unit|lesson)?\s*(\d{1,2})\s*[:.\-]?\s*\**\s+(\S.*?)\**$", re.I)
+_NOT_TITLE = re.compile(r"^(\d+(\.\d+)*\b|box\b|test your|let'?s|learning objectives|objectives|exercises?\b|questions?\b|"
+                        r"summary|key (terms|points)|answers?\b|activity|illustration|example|problems?\b|solutions?\b|"
+                        r"terms (introduced|used)|do it yourself|contents)", re.I)
+_SMALL = {"a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs", "with"}
+
+
+def _title_case(t: str) -> str:
+    """ALL-CAPS headings -> Title Case; anything already mixed-case is left alone."""
+    letters = [c for c in t if c.isalpha()]
+    if not letters or not all(c.isupper() for c in letters):
+        return t
+    words = t.lower().split()
+    return " ".join(w if (i and w in _SMALL) else w[:1].upper() + w[1:] for i, w in enumerate(words))
+
+
+def clean_textbook(text: str) -> str:
+    """Textbook cleaner (generic port of boylestad_work/chandra_to_kb.py, no per-book chapter list):
+    `# N Title` chapters, `## N.M Title` sections (a repeated N.M later in the chapter is an end-of-chapter
+    problem block -> `### Problems: N.M ...`), every other heading `###`, `Solution:` headings -> bold text,
+    figures -> "[Figure: alt]", page markers dropped, ALL-CAPS headings title-cased."""
+    out: list[str] = []
+    chapter, seen = 0, set()
+    h3: list[int] = []          # indexes of ### headings since the last section/chapter heading
+    for line in text.splitlines():
+        if MARK.match(line):
+            continue
+        rest = IMG.sub("", line)
+        if rest != line and not rest.strip():
+            alts = [a.strip() for a, _ in IMG.findall(line) if a.strip()]
+            out.append(" ".join(f"[Figure: {a}]" for a in alts))
+            continue
+        line = rest
+        m = _HEAD.match(line)
+        body = (m.group(2) if m else line).strip().strip("*").strip()
+        if not m:
+            sm = _SECNUM.match(line.strip())
+            # a bold/short "N.M Title" line in the current chapter is a section heading chandra missed
+            if sm and len(line) < 90 and not line.rstrip().endswith(".") \
+                    and (chapter == 0 or int(sm.group(1)) == chapter) and (sm.group(1), sm.group(2)) not in seen \
+                    and line.lstrip().startswith("**"):
+                seen.add((sm.group(1), sm.group(2)))
+                out.append(f"## {sm.group(1)}.{sm.group(2)} {_title_case(sm.group(3).strip('* '))}")
+            else:
+                out.append(line)
+            continue
+        if not body:
+            continue
+        if re.fullmatch(r"solutions?\s*:?", body, re.I):
+            out.append("**Solution:**")
+            continue
+        sm = _SECNUM.match(body)
+        if sm and int(sm.group(1)) > chapter and sm.group(2) in ("1", "01"):
+            # first section of an unnumbered chapter ("# Introduction to Accounting" ... "## 1.1 ..."): the first
+            # plain heading since the previous section is the chapter title
+            chapter, seen = int(sm.group(1)), set()
+            cands = [i for i in h3 if not _NOT_TITLE.match(out[i][4:])]
+            if cands:   # the last real heading before "N.1" (boilerplate like "Learning Objectives" skipped)
+                out[cands[-1]] = f"# {chapter} {out[cands[-1]][4:]}"
+        if sm and (chapter == 0 or int(sm.group(1)) == chapter):
+            h3.clear()
+            key = (sm.group(1), sm.group(2))
+            title = _title_case(sm.group(3).strip("* "))
+            if key in seen:
+                out.append(f"### Problems: {key[0]}.{key[1]} {title}")
+            else:
+                seen.add(key)
+                out.append(f"## {key[0]}.{key[1]} {title}")
+            continue
+        cm = None if sm else _CHAP.match(body)
+        if cm and int(cm.group(1)) == chapter + 1:
+            chapter, seen = int(cm.group(1)), set()
+            h3.clear()
+            out.append(f"# {chapter} {_title_case(cm.group(2).strip('* '))}")
+            continue
+        h3.append(len(out))
+        out.append(f"### {_title_case(body)}")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
+
+
+CLEANERS = {"generic": clean_for_kb, "textbook": clean_textbook}
+
+
+def stats(raw: str) -> dict:
+    """Preview counts on the raw merged Markdown (page markers still present)."""
+    display = raw.count("$$") // 2 + raw.count(r"\[")
+    inline = len(re.findall(r"(?<![$\\])\$[^$\n]{1,200}\$(?!\$)", raw.replace("$$", ""))) + raw.count(r"\(")
+    return {"pages": len(MARK.findall(raw)), "equations": display + inline, "display_equations": display,
+            "figures": len(IMG.findall(raw)) + raw.count("[Figure:"), "chars": len(raw)}
+
+
 def outline(text: str, limit: int = 400) -> list[dict]:
     """Heading outline of cleaned Markdown (for the admin preview)."""
     res = []

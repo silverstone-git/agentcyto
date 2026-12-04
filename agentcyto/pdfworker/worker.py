@@ -7,6 +7,7 @@ monitor are applied here; everything else is surfaced in the status snapshot (kv
 from __future__ import annotations
 
 import json
+import shutil
 import os
 import socket
 import threading
@@ -356,6 +357,7 @@ class Worker:
         rdir = self.cfg.work_dir / jid / "result"
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / f"{stem}.md").write_text(cleaned, encoding="utf-8")
+        shutil.copyfile(merged, rdir / f"{stem}.raw.md")    # kept after archiving: re-clean for the KB (G3)
         outline = ocr.outline(cleaned)
         (rdir / "outline.json").write_text(json.dumps(outline, ensure_ascii=False, indent=1), encoding="utf-8")
         flags = self.store.flags(jid)
