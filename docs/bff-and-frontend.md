@@ -88,6 +88,22 @@ The writer model is `HANDOUT_MODEL` (default `heavy`). At most 2 run at once; a 
 - PDF: the UI opens `/agentcyto/admin/handouts/{id}/print?auto=1` (bare page, no app chrome, A4 print CSS,
   KaTeX) and calls the browser's print dialog → "Save as PDF". No server-side PDF dependency.
 
+### Books from PDF API (`bff/pdf_admin.py` + `app.py`, admin only)
+Admin page → **Books from PDF**. OCR runs in the `pdfworker` container (Chandra on RunPod; plan in the workspace
+`AGENTCYTO_PDF_INGESTION_PLAN.md`). Routes under `/api/pdf`: `account`, `key` (PUT/DELETE), `kill`, `pause`,
+`resume`, `events` (SSE), `uploads` (POST + PUT 512 KB pieces), `jobs` (list/create), `jobs/{id}` (GET/DELETE),
+`jobs/{id}/cancel|retry|confirm`, `jobs/{id}/zip` (15-min presigned R2 link).
+
+Phase 3, adding a finished book (status `ready`) to the KB:
+- `GET /api/pdf/jobs/{id}/preview?cleaner=generic|textbook` → `{stats, outline, sample, cleaners, cleaner,
+  suggested_title, suggested_file, skill, document_id}`. Cleaners live in `pdfworker/ocr.py` (`CLEANERS`) and
+  run on the worker's `result/<stem>.raw.md` (fetched from the R2 zip if local files are gone).
+- `POST /api/pdf/jobs/{id}/ingest` `{skill, file_name, title, cleaner, replace=false}` writes
+  `<KB_SOURCE_DIR>/<skill>/<file_name>.md` with `<!-- kb-title: … -->` on line 1 (pins the document title) and
+  ingests that one file. If the file already exists → 409 `{exists: true}` and the UI asks "Replace?"; with
+  `replace=true` the file is overwritten and the document keeps its id (ids come from the path). The job is then
+  marked `ingested` with `document_id`. Returns `{status, document_id, skill, file_name, title, nodes, replaced}`.
+
 ### Web shell API (`/tty`)
 `bff/tty_gate.py` reuses the admin sign-in but delivers the result as a **cookie**, because the terminal is a
 WebSocket and the browser WebSocket API cannot set custom headers.

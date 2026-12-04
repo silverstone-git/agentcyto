@@ -140,6 +140,10 @@ location = /agentcyto/api/kb/skills {
 | `/api/kb/ingestions` | GET | ingestion run history |
 | `/api/kb/ingestions/{id}` | GET | single ingestion run details |
 
+Titles: a first line `<!-- kb-title: X -->` pins the document title (written by Books from PDF →
+"Add to Knowledge Base"); otherwise the first heading / NCERT name / file stem is used (`kb.py _pick_title`).
+Books from PDF can also add a book to the KB: see `docs/bff-and-frontend.md` → Books from PDF API.
+
 ### 9.4 KB UI (React frontend)
 
 KB *editing* can never happen from the chat page:
