@@ -1408,6 +1408,26 @@ async def icons():
     return FileResponse(os.path.join(UI_DIR, "icons.svg"))
 
 
+# Installable app (PWA): manifest, service worker, icons. The worker must not be cached long, or an update
+# to it would take a day to reach phones.
+_PWA_FILES = {
+    "manifest.webmanifest": "application/manifest+json",
+    "sw.js": "text/javascript",
+    "icon-192.png": "image/png",
+    "icon-512.png": "image/png",
+    "icon-maskable-512.png": "image/png",
+    "apple-touch-icon.png": "image/png",
+}
+
+
+@app.get("/{name}", include_in_schema=False)
+async def pwa_file(name: str, request: Request):
+    if name in _PWA_FILES and os.path.isfile(os.path.join(UI_DIR, name)):
+        headers = {"Cache-Control": "no-cache"} if name in ("sw.js", "manifest.webmanifest") else {}
+        return FileResponse(os.path.join(UI_DIR, name), media_type=_PWA_FILES[name], headers=headers)
+    return await spa_fallback(request, name)
+
+
 @app.get("/{full_path:path}")
 async def spa_fallback(request: Request, full_path: str):
     """Serve index.html for any non-API path so client-side routing works."""
