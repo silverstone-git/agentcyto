@@ -1,7 +1,7 @@
 import { PREFIX } from '../lib/prefix'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Send, StopCircle, Loader2, FileText, Sparkles, BookOpen, MoreHorizontal, Pencil, Trash2, Wand2, MessageSquare, Search, SlidersHorizontal, Shrink, Eraser, KeyRound, Globe } from 'lucide-react'
+import { Plus, Send, StopCircle, Loader2, FileText, Sparkles, BookOpen, MoreHorizontal, Pencil, Trash2, Wand2, MessageSquare, Search, SlidersHorizontal, Shrink, Eraser, KeyRound, Globe, ChevronRight } from 'lucide-react'
 import { api, Message, Session, ModesConfig, SearchResult } from '../lib/api'
 import { ChatSettings, Provider, byokPayload, loadProviders, loadSettings, saveProviders, saveSettings } from '../lib/providers'
 import ModelMenu from '../components/chat/ModelMenu'
@@ -42,6 +42,17 @@ export default function ChatPage() {
   // Whole skills (KB top-level folders): every document of the skill, including ones added later.
   const [attachedSkills, setAttachedSkills] = useState<Set<string>>(new Set())
   const kbOn = attachedKb.size + attachedSkills.size
+  // Knowledge Bank picker: skills start collapsed (remembered per device), plus a filter box.
+  const [openSkills, setOpenSkills] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('agentcyto.kbOpenSkills') || '[]')) } catch { return new Set() }
+  })
+  const [kbFilter, setKbFilter] = useState('')
+  const toggleOpenSkill = (sk: string) => setOpenSkills((prev) => {
+    const next = new Set(prev)
+    if (next.has(sk)) next.delete(sk); else next.add(sk)
+    try { localStorage.setItem('agentcyto.kbOpenSkills', JSON.stringify([...next])) } catch { /* private mode */ }
+    return next
+  })
   const [logOpen, setLogOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
   const [replyTo, setReplyTo] = useState<{ role: 'user' | 'assistant'; content: string } | null>(null)
@@ -709,7 +720,7 @@ export default function ChatPage() {
                 </button>
                 {kbMenu && (
                   <>
-                    <div className="absolute bottom-12 left-0 z-50 w-72 max-w-[80vw] max-h-72 overflow-y-auto ink-scroll rounded-2xl bg-surface-elevated border border-surface-border shadow-glass p-2 slide-in">
+                    <div className="absolute bottom-12 left-0 z-50 w-80 max-w-[85vw] max-h-[60vh] overflow-y-auto ink-scroll rounded-2xl bg-surface-elevated border border-surface-border shadow-glass p-2 slide-in">
                       <div className="flex items-center justify-between px-2 py-1">
                         <span className="text-xs font-semibold text-ink-200">Knowledge Bank</span>
                         <span className="flex gap-1">
@@ -719,19 +730,39 @@ export default function ChatPage() {
                       </div>
                       {kbLoading && <div className="px-2 py-3 text-xs text-ink-500 flex items-center"><Loader2 className="w-3 h-3 animate-spin mr-1" /> Loading…</div>}
                       {!kbLoading && kbDocs.length === 0 && <div className="px-2 py-3 text-xs text-ink-500">No documents yet — add some on the Admin page.</div>}
+                      {kbDocs.length > 8 && (
+                        <div className="relative px-1 pb-1">
+                          <Search className="w-3.5 h-3.5 absolute left-3.5 top-2.5 text-ink-500 pointer-events-none" />
+                          <input value={kbFilter} onChange={(e) => setKbFilter(e.target.value)} placeholder="Filter skills and books…"
+                            className="field !py-1.5 !pl-8 !text-xs !rounded-xl" aria-label="Filter Knowledge Bank" />
+                        </div>
+                      )}
                       {Array.from(new Set(kbDocs.map(docSkill))).sort().map((sk) => {
                         const whole = attachedSkills.has(sk)
-                        const docs = kbDocs.filter((d) => docSkill(d) === sk)
+                        const allDocs = kbDocs.filter((d) => docSkill(d) === sk)
+                        const q = kbFilter.trim().toLowerCase()
+                        const skillHit = !q || sk.replace(/-/g, ' ').toLowerCase().includes(q)
+                        const docs = skillHit ? allDocs : allDocs.filter((d) => `${d.title || ''} ${d.file_name || ''}`.toLowerCase().includes(q))
+                        if (!skillHit && docs.length === 0) return null
+                        const open = openSkills.has(sk) || (!!q && !skillHit)
+                        const picked = whole ? allDocs.length : allDocs.filter((d) => attachedKb.has(d.id)).length
                         return (
                           <div key={sk} className="mt-1">
-                            <button type="button" onClick={() => toggleSkill(sk)}
-                              className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-xl text-xs font-semibold uppercase tracking-wide ${whole ? 'bg-brand-500/15 text-brand-400' : 'text-ink-400 hover:bg-surface-border'}`}
-                              title="Attach every document of this skill">
-                              <span className={`w-4 h-4 shrink-0 rounded border flex items-center justify-center text-[10px] ${whole ? 'bg-brand-500 border-brand-500 text-white' : 'border-ink-600'}`}>{whole ? '✓' : ''}</span>
-                              <span className="flex-1 truncate">{sk.replace(/-/g, ' ')}</span>
-                              <span className="font-normal normal-case text-[10px] text-ink-500">whole skill · {docs.length}</span>
-                            </button>
-                            {docs.map((d) => {
+                            <div className={`flex items-center rounded-xl ${whole ? 'bg-brand-500/15' : ''}`}>
+                              <button type="button" onClick={() => toggleOpenSkill(sk)} aria-expanded={open}
+                                className="h-8 w-7 shrink-0 flex items-center justify-center rounded-lg text-ink-500 hover:text-ink-200"
+                                aria-label={open ? `Collapse ${sk}` : `Expand ${sk}`}>
+                                <ChevronRight className={`w-4 h-4 transition-transform ${open ? 'rotate-90' : ''}`} />
+                              </button>
+                              <button type="button" onClick={() => toggleSkill(sk)}
+                                className={`min-w-0 flex-1 text-left flex items-center gap-2 pr-2 py-1.5 rounded-xl text-xs font-semibold uppercase tracking-wide ${whole ? 'text-brand-400' : 'text-ink-400 hover:bg-surface-border'}`}
+                                title="Attach every document of this skill">
+                                <span className={`w-4 h-4 shrink-0 rounded border flex items-center justify-center text-[10px] ${whole ? 'bg-brand-500 border-brand-500 text-white' : picked ? 'border-brand-500 text-brand-400' : 'border-ink-600'}`}>{whole ? '✓' : picked ? '–' : ''}</span>
+                                <span className="flex-1 truncate">{sk.replace(/-/g, ' ')}</span>
+                                <span className="font-normal normal-case text-[10px] text-ink-500">{picked && !whole ? `${picked}/` : ''}{allDocs.length}</span>
+                              </button>
+                            </div>
+                            {open && docs.map((d) => {
                               const on = whole || attachedKb.has(d.id)
                               return (
                                 <button type="button" key={d.id} onClick={() => !whole && toggleKB(d.id)} disabled={whole}

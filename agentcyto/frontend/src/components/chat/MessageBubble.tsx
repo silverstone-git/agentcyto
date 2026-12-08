@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Loader2, Reply, CornerUpLeft, Globe, ExternalLink } from 'lucide-react'
+import { Loader2, Reply, CornerUpLeft, Globe, ExternalLink, Copy, Check } from 'lucide-react'
 import Markdown from './Markdown'
 
 type MessageBubbleProps = {
@@ -47,21 +47,56 @@ export default function MessageBubble({ role, content, model, meta, sources = []
   const reply = isUser ? parseReply(content) : null
   const body = reply ? reply.body : content
 
-  // swipe right to reply
-  const start = useRef<{ x: number; y: number } | null>(null)
+  // Swipe right to reply. The gesture locks to a direction after a few px: it only becomes a swipe when
+  // it runs within 30° of the x axis; anything steeper is a scroll and is ignored until the finger lifts.
+  // Touches that start inside wide math / code / tables are left to scroll those horizontally.
+  const start = useRef<{ x: number; y: number; lock: 'none' | 'swipe' | 'scroll' } | null>(null)
   const [dx, setDx] = useState(0)
-  const onTouchStart = (e: React.TouchEvent) => { start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY } }
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (!onReply || e.touches.length !== 1) { start.current = null; return }
+    const t = e.target as HTMLElement
+    if (t.closest?.('.katex, .katex-display, pre, table, a, button')) { start.current = null; return }
+    start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, lock: 'none' }
+  }
   const onTouchMove = (e: React.TouchEvent) => {
-    if (!start.current) return
-    const mx = e.touches[0].clientX - start.current.x
-    const my = Math.abs(e.touches[0].clientY - start.current.y)
-    if (my > 30 && dx === 0) { start.current = null; return }
-    if (mx > 0) setDx(Math.min(mx, 80))
+    const s0 = start.current
+    if (!s0 || s0.lock === 'scroll') return
+    const mx = e.touches[0].clientX - s0.x
+    const my = e.touches[0].clientY - s0.y
+    if (s0.lock === 'none') {
+      if (Math.hypot(mx, my) < 12) return
+      // tan(30°) ≈ 0.577: steeper than 30° from horizontal, or leftwards → not a reply swipe
+      s0.lock = mx > 0 && Math.abs(my) <= mx * 0.577 ? 'swipe' : 'scroll'
+      if (s0.lock === 'scroll') return
+      s0.x = e.touches[0].clientX // start counting from here, so the dead zone doesn't jump the bubble
+    }
+    setDx(Math.max(0, Math.min(e.touches[0].clientX - s0.x, 90)))
   }
   const onTouchEnd = () => {
-    if (dx > 55) { onReply?.(); if (navigator.vibrate) navigator.vibrate(10) }
+    if (dx > 70) { onReply?.(); if (navigator.vibrate) navigator.vibrate(10) }
     setDx(0); start.current = null
   }
+
+  // Copy the answer as Markdown (the raw text the model wrote, math and citations included).
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(body)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = body; ta.style.position = 'fixed'; ta.style.opacity = '0'
+      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove()
+    }
+    setCopied(true); setTimeout(() => setCopied(false), 1500)
+  }
+  const canCopy = !!body && !meta?.streaming
+  const copyBtn = (
+    <button type="button" onClick={copy} title="Copy as Markdown" aria-label="Copy as Markdown"
+      className="flex items-center gap-1 px-1.5 py-0.5 -my-0.5 rounded-md text-[10px] text-ink-500 hover:text-ink-100 hover:bg-surface-border">
+      {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
+      <span>{copied ? 'Copied' : 'Copy'}</span>
+    </button>
+  )
 
   const bubbleClass = isUser
     ? 'bg-brand-600 text-white border-brand-600/30 rounded-tl-none rounded-tr-xl rounded-bl-xl rounded-br-xl'
@@ -111,9 +146,10 @@ export default function MessageBubble({ role, content, model, meta, sources = []
             </div>
           </div>
         )}
-        {!isUser && meta && (
+        {!isUser && (meta || canCopy) && (
           <div className="mt-3 pt-2 border-t border-surface-border/50 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-[10px] text-ink-600">{metaItems}</div>
+            <div className="flex items-center gap-2 text-[10px] text-ink-600 min-w-0 flex-wrap">{metaItems}</div>
+            {canCopy && copyBtn}
           </div>
         )}
         {onReply && (
