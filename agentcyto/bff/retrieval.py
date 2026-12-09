@@ -36,6 +36,7 @@ from typing import Any, Callable
 
 import httpx
 
+import gw
 import websearch
 from kb import HEADING_LEVEL, HEADING_TYPES, is_junk_node
 
@@ -243,29 +244,19 @@ class Retriever:
     async def ask_json(self, purpose: str, prompt: str) -> dict | None:
         """One non-streaming JSON call through the gateway; usage counts toward the budget."""
         model = self.cfg.get(f"{purpose}_model") or self.cfg["model"]
-        t0 = time.monotonic()
-        body = {"model": model, "stream": False, "temperature": 0,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "user", "content": prompt}]}
-        if self.cfg.get("reasoning_effort"):
-            body["reasoning_effort"] = self.cfg["reasoning_effort"]
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(self.cfg["timeout_seconds"], connect=10)) as client:
-                r = await client.post(
-                    f"{self.gateway_url}/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {self.master_key}", "Content-Type": "application/json"},
-                    json=body)
-            if r.status_code >= 400:
-                raise RuntimeError(f"gateway {r.status_code}: {r.text[:200]}")
-            data = r.json()
-            usage = data.get("usage") or {}
-            resolved = data.get("model") or model
-            self.db.record_usage(self.job_id, self.session_id, f"retrieval:{purpose}", resolved,
-                                 int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
-                                 self.price(resolved, usage))
-            out = _json_from(data["choices"][0]["message"]["content"])
-            self.tr("llm", f"{purpose}: {resolved} answered in {time.monotonic() - t0:.1f}s "
-                    f"({int(usage.get('prompt_tokens') or 0):,} prompt tokens).")
+            # Ranking/planning JSON: thinking off by default (reasoning_effort "none" -> guard.py turns Nemotron
+            # thinking off); modes.yaml retrieval.reasoning_effort overrides.
+            rep = await gw.chat(self.gateway_url, self.master_key, model, [{"role": "user", "content": prompt}],
+                                temperature=0, json_mode=True,
+                                reasoning_effort=self.cfg.get("reasoning_effort") or "none",
+                                timeout=self.cfg["timeout_seconds"])
+            self.db.record_usage(self.job_id, self.session_id, f"retrieval:{purpose}", rep.served,
+                                 rep.prompt_tokens, rep.completion_tokens, self.price(rep.group, rep.usage))
+            out = _json_from(rep.text)
+            self.tr("llm", f"{purpose}: {rep.describe()}.")
+            if not isinstance(out, dict):
+                self.tr("error", f"{purpose}: {rep.served} replied with no JSON object; using lexical ranking.")
             return out if isinstance(out, dict) else None
         except Exception as exc:  # noqa: BLE001 - LLM help is optional; fall back to lexical
             self.tr("error", f"{purpose} via {model} failed ({str(exc)[:160]}); falling back to lexical ranking.")

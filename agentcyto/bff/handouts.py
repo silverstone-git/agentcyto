@@ -28,6 +28,7 @@ from typing import Callable
 
 import httpx
 
+import gw
 import websearch
 from retrieval import Retriever, _json_from, terms_of
 
@@ -149,33 +150,19 @@ class HandoutJob:
         self.db.handout_update(self.hid, ckpt=self.ckpt)
 
     async def heavy(self, purpose: str, prompt: str, max_tokens: int = 8000) -> dict:
-        body = {"model": self.model, "temperature": 0, "max_tokens": max_tokens,
-                "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]}
         last: Exception | None = None
         for attempt in range(3):
             t0 = time.monotonic()
             self.log(f"{purpose}: calling {self.model} (attempt {attempt + 1}/3, prompt ~{len(prompt) // 4:,} tokens)")
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=15)) as client:
-                    r = await client.post(f"{self.gateway_url}/v1/chat/completions", json=body,
-                                          headers={"Authorization": f"Bearer {self.master_key}"})
-                if r.status_code >= 400:
-                    raise RuntimeError(f"gateway {r.status_code}: {r.text[:200]}")
-                data = r.json()
-                usage = data.get("usage") or {}
-                resolved = data.get("model") or self.model
-                self.db.record_usage(self.hid, "admin:handouts", f"handout:{purpose}", resolved,
-                                     int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
-                                     self.price(resolved, usage))
-                choice = data["choices"][0]
-                content = choice["message"].get("content") or ""
-                self.log(f"{purpose}: {resolved} answered in {time.monotonic() - t0:.0f} s "
-                         f"({usage.get('prompt_tokens', '?')} in / {usage.get('completion_tokens', '?')} out tokens, "
-                         f"finish={choice.get('finish_reason')})")
-                if not content.strip():
-                    raise ValueError(f"empty reply from {resolved} (finish_reason={choice.get('finish_reason')}, "
-                                     f"{usage.get('completion_tokens')} completion tokens)")
-                out = _json_from(content)
+                # max_tokens caps the answer; the gateway's guard adds reasoning headroom on thinking models.
+                rep = await gw.chat(self.gateway_url, self.master_key, self.model,
+                                    [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=0,
+                                    json_mode=True, timeout=900)
+                self.db.record_usage(self.hid, "admin:handouts", f"handout:{purpose}", rep.served,
+                                     rep.prompt_tokens, rep.completion_tokens, self.price(rep.group, rep.usage))
+                self.log(f"{purpose}: {rep.describe()}")
+                out = _json_from(rep.text)
                 if isinstance(out, dict):
                     return out
                 raise ValueError("reply is not a JSON object")

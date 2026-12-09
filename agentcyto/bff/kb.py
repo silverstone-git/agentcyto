@@ -923,7 +923,11 @@ class KB:
             ).fetchall()
             sections = [dict(r) for r in rows]
 
-        updated = 0
+        import logging
+
+        import gw
+        log = logging.getLogger("agentcyto.kb")
+        updated, failed = 0, []
         for s in sections:
             prompt = (
                 "Write a concise 2-3 sentence summary of this section for a "
@@ -931,16 +935,9 @@ class KB:
                 f"Section: {s['title']}\n\n{s['content'][:4000]}"
             )
             try:
-                async with httpx.AsyncClient(timeout=120) as client:
-                    r = await client.post(
-                        f"{gateway_url}/v1/chat/completions",
-                        json={"model": model, "messages": [
-                            {"role": "user", "content": prompt}],
-                            "stream": False},
-                        headers={"Authorization": f"Bearer {master_key}"},
-                    )
-                    r.raise_for_status()
-                    summary = r.json()["choices"][0]["message"]["content"].strip()
+                rep = await gw.chat(gateway_url, master_key, model, [{"role": "user", "content": prompt}],
+                                    reasoning_effort="none", timeout=120)
+                summary = rep.text.strip()
                 with self.db.conn() as c:
                     c.execute(
                         "UPDATE kb_nodes SET content = content || CHAR(10) || "
@@ -951,9 +948,10 @@ class KB:
                         "'[SUMMARY] ' || ? WHERE node_id=?",
                         (summary, s["id"]))
                 updated += 1
-            except Exception:  # noqa: BLE001
-                continue
-        return {"sections": len(sections), "updated": updated}
+            except Exception as exc:  # noqa: BLE001 - one bad section must not stop the rest, but say so
+                log.warning("section summary failed for %s (%s): %s", s["id"], s["title"][:60], str(exc)[:200])
+                failed.append({"id": s["id"], "error": str(exc)[:200]})
+        return {"sections": len(sections), "updated": updated, "failed": len(failed), "errors": failed[:10]}
 
 
 # Module-level singleton (created lazily by app.py)

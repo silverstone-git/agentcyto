@@ -29,6 +29,7 @@ from db import DB, clear_gateway_sessions
 from kb import get_kb, KB, KB_DEFAULT_SKILL, INGEST_PROGRESS, skill_slug, skill_title, _doc_id_from_path
 from retrieval import Retriever, guess_profile
 import byok
+import gw
 import handouts
 import websearch
 import admin_gate
@@ -188,9 +189,13 @@ async def run_job(job_id: str) -> None:
     text_parts: list[str] = []
     usage: dict | None = None
     resolved: str | None = None
+    finish: str | None = None
+    served_group: str | None = None  # the alias that served after a gateway fallback (prices are per alias)
 
     async def gateway_stream():
-        payload = {"model": job["model"], "messages": history, "stream": True}
+        # include_usage: the final chunk carries token counts (otherwise usage, and cost, stay 0 for streams)
+        payload = {"model": job["model"], "messages": history, "stream": True,
+                   "stream_options": {"include_usage": True}}
         if opts.get("temperature") is not None:
             payload["temperature"] = opts["temperature"]
         if opts.get("max_tokens"):
@@ -207,6 +212,11 @@ async def run_job(job_id: str) -> None:
                 if resp.status_code >= 400:
                     body = (await resp.aread()).decode(errors="replace")[:500]
                     raise RuntimeError(f"gateway returned {resp.status_code}: {body}")
+                # The real backend comes from the headers; chunk["model"] only echoes the alias asked for.
+                served, group, fallbacks = gw.headers_info(resp.headers, job["model"])
+                yield "model", served
+                if fallbacks:
+                    yield "fallback", group
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -217,13 +227,13 @@ async def run_job(job_id: str) -> None:
                         chunk = json.loads(raw)
                     except json.JSONDecodeError:
                         continue
-                    if chunk.get("model"):
-                        yield "model", chunk["model"]
                     if chunk.get("usage"):
                         yield "usage", chunk["usage"]
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
+                    if choices[0].get("finish_reason"):
+                        yield "finish", choices[0]["finish_reason"]
                     delta = choices[0].get("delta") or {}
                     think = delta.get("reasoning_content") or delta.get("reasoning")
                     if think:
@@ -243,6 +253,10 @@ async def run_job(job_id: str) -> None:
         async for kind, val in (byok_stream() if opts.get("byok") else gateway_stream()):
             if kind == "model":
                 resolved = val
+            elif kind == "fallback":
+                served_group = val
+            elif kind == "finish":
+                finish = val
             elif kind == "usage":
                 usage = val
             elif kind == "thinking":
@@ -253,13 +267,18 @@ async def run_job(job_id: str) -> None:
 
         reply = "".join(text_parts)
         if not reply.strip():
-            raise RuntimeError("gateway returned an empty reply")
+            u = usage or {}
+            raise RuntimeError(
+                f"gateway returned an empty reply from {resolved or job['model']} (finish_reason={finish}, "
+                f"{u.get('completion_tokens', '?')} completion tokens, "
+                f"{(u.get('completion_tokens_details') or {}).get('reasoning_tokens', '?')} reasoning)"
+                + (": the model spent max_tokens thinking; raise max_tokens" if finish == "length" else ""))
 
         db.add_message(job["session_id"], "assistant", reply, resolved, job_id, db.job_meta(job_id))
         db.record_usage(job_id, job["session_id"], job["model"], resolved,
                         int((usage or {}).get("prompt_tokens") or 0),
                         int((usage or {}).get("completion_tokens") or 0),
-                        0.0 if opts.get("byok") else estimate_cost(resolved or job["model"], usage))
+                        0.0 if opts.get("byok") else estimate_cost(served_group or job["model"], usage))
         db.update_job(job_id, status="done", resolved_model=resolved, error=None)
         db.add_event(job_id, "done", {
             "text": reply, "model": resolved, "usage": usage, "attempt": attempts,
@@ -462,13 +481,9 @@ async def autoname_session(session_id: str):
     convo = "\n\n".join(f"{m['role'].upper()}: {m['content'][:600]}" for m in msgs)
     prompt = ("Write a short topic title (2 to 6 words, no quotes, no trailing punctuation) "
               "for this conversation. Reply with the title only.\n\n" + convo)
-    payload = {"model": "light", "messages": [{"role": "user", "content": prompt}], "stream": False}
-    headers = {"Authorization": f"Bearer {MASTER_KEY}", "Content-Type": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as client:
-            resp = await client.post(f"{GATEWAY_URL}/v1/chat/completions", json=payload, headers=headers)
-        resp.raise_for_status()
-        title = resp.json()["choices"][0]["message"]["content"]
+        title = (await gw.chat(GATEWAY_URL, MASTER_KEY, "light", [{"role": "user", "content": prompt}],
+                               max_tokens=40, reasoning_effort="none", timeout=60)).text
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"auto-name failed: {str(exc)[:200]}")
     title = " ".join(title.replace("\n", " ").strip().strip("\"'`*#").split())[:60].rstrip(".")
@@ -605,14 +620,8 @@ async def compress_session(session_id: str, req: CompressRequest):
                 model = req.model or "light"
                 if model not in (modes.get("chat_models") or []):
                     raise HTTPException(400, f"model '{model}' is not allowed")
-                async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10)) as client:
-                    resp = await client.post(
-                        f"{GATEWAY_URL}/v1/chat/completions",
-                        json={"model": model, "stream": False,
-                              "messages": [{"role": "user", "content": prompt}]},
-                        headers={"Authorization": f"Bearer {MASTER_KEY}", "Content-Type": "application/json"})
-                resp.raise_for_status()
-                summary = resp.json()["choices"][0]["message"]["content"]
+                summary = (await gw.chat(GATEWAY_URL, MASTER_KEY, model,
+                                         [{"role": "user", "content": prompt}], timeout=180)).text
         except HTTPException:
             raise
         except byok.ByokError as exc:

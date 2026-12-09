@@ -12,10 +12,14 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `claude-cli` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` → `nemotron-lightning` → `agy-cli` |
-| `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `gemini-flash-lite` → `nemotron-bolt` |
-| `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b` (was lightning until 2026-12-03) | `gemini-flash-lite` → `nemotron-bolt` → `claude-cli` |
-| `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `gemini-flash` → `nemotron-bolt` |
+| `heavy` | `cli/claude@opus` | `claude-cli` → `nemotron-ultra` → `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `agy-cli` |
+| `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
+| `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-bolt` → `claude-cli` |
+| `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
+
+**2026-12-09: `gemini-flash` is last in every chain** (before `agy-cli` in `heavy`, which fails slowly). It is
+Google's free tier, 20 requests/day per key, so it is out of quota most of the day; every request that reached
+it cost a 429 round trip. Its own chain is now `gemini-flash-lite` → `nemotron-super-fast`. See §9.
 
 **Chain policy (re-ordered 2026-12-02 from `scripts/smoke.sh --no-fallback`):** models that answer go first;
 quota-limited ones go last (Gemini free tier is per day: 20 req/day for flash, 500 for flash-lite, both keys;
@@ -33,7 +37,10 @@ Fallbacks fire on errors mapped to 401/429/5xx by the provider or by `cli_provid
 | `nemotron-super` | `nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b` |
 | `nemotron-ultra` | `nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b` |
 | `nemotron-lightning` | `nvidia_nim/nvidia/nemotron-3.5-lightning-30b-a3b` |
-| `nemotron-bolt` | `nvidia_nim/nvidia/nemotron-3.5-bolt-e4b` |
+| `nemotron-bolt` | `nvidia_nim/nvidia/nemotron-3.5-bolt-e4b` (never thinks) |
+| `nemotron-super-fast` | super with `chat_template_kwargs: {enable_thinking: false}` → `nemotron-ultra-fast` → `gemini-flash-lite` → `nemotron-bolt` |
+| `nemotron-ultra-fast` | ultra, thinking off → `nemotron-super-fast` → `gemini-flash-lite` |
+| `nemotron-lightning-fast` | lightning, thinking off → `nemotron-bolt` → `gemini-flash-lite` |
 | `gemini-flash` | `gemini/gemini-flash-latest` (two deployments: primary + alt key) |
 | `gemini-flash-lite` | `gemini/gemini-flash-lite-latest` (two deployments: primary + alt key) |
 | `muse-spark` | `meta/muse-spark-1.3` |
@@ -66,12 +73,15 @@ litellm_settings:
   request_timeout: 900
   custom_provider_map:
     - {"provider": "cli", "custom_handler": cli_provider.handler}
+  callbacks: guard.handler        # §9: thinking control, empty reply -> fallback, one GW log line per call
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
 ```
 
 `drop_params: true` is required because CLI models cannot consume OpenCode's tool schemas; without it, requests fail instead of degrading to text.
+Side effect: any parameter a provider doesn't support is dropped **silently**, e.g. `reasoning_effort` on NVIDIA
+models. That is why thinking control lives in `guard.py` (§9.2), not in the callers.
 
 ---
 
@@ -233,3 +243,88 @@ These codes are what LiteLLM's router uses for fallback decisions.
 
 Rule of thumb: utility callers that need JSON fast (retrieval planner/reranker, enrichment) must never fall
 back to a reasoning model with a small `max_tokens`, or they get `finish_reason: length` and empty content.
+(Since 2026-12-09 the guard handles this at the gateway, §9.)
+
+---
+
+## 9. Reliability: thinking control, silent failures, quirks (2026-12-09)
+
+Written after an Outstagram translation job lost most of its replies: it asked for `gemini-flash` with
+`max_tokens` sized for the answer. gemini-flash was out of its daily quota, the router fell back to
+`nemotron-super`, which spent 2.6k–4.8k reasoning tokens on a 655-character paragraph. It hit `max_tokens`
+before writing a word. The gateway returned HTTP 200, `finish_reason: length`, empty content, and the body still
+said `"model": "gemini-flash"`. Nothing was logged. Every piece of that is now handled.
+
+### 9.1 Quirks every client should know
+
+| Quirk | Consequence | Now |
+|---|---|---|
+| The response body's `model` echoes the **alias you asked for**, even after a fallback | usage/cost recorded against the wrong model; nobody sees fallbacks | read headers: `x-litellm-model-name` (real backend), `x-litellm-model-group` (alias that served), `x-litellm-attempted-fallbacks` |
+| Fallbacks are silent | a client "using gemini-flash" was served by a reasoning model for hours | guard logs `asked` vs `group`; `gwstats.py` lists fallbacks |
+| `drop_params: true` drops unsupported params silently | `reasoning_effort` does nothing on NVIDIA | guard translates it (§9.2) |
+| Thinking models count reasoning inside `max_tokens` | small `max_tokens` → HTTP 200 + empty content + `finish_reason: length` | guard adds headroom, and raises on empty replies so the router falls back |
+| Empty replies are "successes" to LiteLLM | no fallback, no error | guard raises → fallback; `bff/gw.py` raises `GatewayError` with finish reason + reasoning tokens |
+| Gemini free tier: `gemini-flash` 20 req/day **per key per model** (quotaId `GenerateRequestsPerDayPerProjectPerModel-FreeTier`); `gemini-flash-lite` has a per-minute cap (≈6 parallel workers trip it) | 429s; fallbacks | flash last in chains; bulk jobs use flash-lite with ≤3 workers |
+| `retries=0` in some clients means **zero attempts**, not "no retries" | "no attempt" errors | use ≥1 |
+| Exceptions in a plain `CustomLogger`'s post-deployment hook are **swallowed** by LiteLLM (1.110: `utils.async_post_call_success_deployment_hook`) | a guard can't fail a call | `Guard` subclasses `CustomGuardrail` (`default_on=False`), whose exceptions propagate |
+| Streaming: no `usage` unless `stream_options.include_usage` | streamed chats cost 0 | BFF sends it |
+
+### 9.2 Thinking: what actually controls it (measured 2026-12-09, `max_tokens` 6000, no fallbacks)
+
+| Backend | default | `reasoning_effort` low / minimal / none | thinking budget, `/no_think` | `chat_template_kwargs: {enable_thinking: false}` |
+|---|---|---|---|---|
+| `nemotron-super` | 726 reasoning tokens, 12 s | **ignored**: 450–490 tokens | – | **0 tokens, 3.5 s** |
+| `nemotron-lightning` | 1,249, 17 s | ignored | **worse**: budget 512 → 4,273 tokens / 63 s; `/no_think` → 3,439 | **0 tokens, 1.6 s** |
+| `nemotron-ultra` | 227, 8.4 s | **worse**: low → 616 tokens, 22 s | – | **0 tokens, 4.6 s** |
+| `nemotron-bolt` | never thinks, ~2 s | – | – | – |
+| `gemini-flash-lite` | ~2 s, no reasoning tokens reported | same | – | n/a |
+| `gemini-flash` | (429 during the probe) | LiteLLM maps `reasoning_effort` to Gemini `thinkingConfig` natively | | n/a |
+
+Earlier trace (same day): `nemotron-super` used 2,603–4,786 reasoning tokens per paragraph on translation.
+
+**So, for clients:**
+- Don't need thinking (JSON, titles, summaries, translation, classification)? Send `reasoning_effort: "none"`
+  (or `"low"`/`"minimal"`). The guard turns it into `enable_thinking: false` on Nemotron, Gemini gets it natively,
+  and it applies to **every fallback** too. Or call a thinking-off alias: `light`, `nemotron-super-fast`,
+  `nemotron-ultra-fast`, `nemotron-lightning-fast`.
+- Leaving thinking on with a `max_tokens`? Size it for the **answer**; the guard adds `GW_REASONING_HEADROOM`
+  (default 8000) on thinking backends so reasoning can't consume it.
+
+### 9.3 `gateway/guard.py`
+
+One LiteLLM callback (`litellm_settings.callbacks: guard.handler`):
+
+1. `async_pre_call_hook` (once per request): remembers the alias asked for.
+2. `async_pre_call_deployment_hook` (per deployment, **fallbacks included**): `reasoning_effort` none/minimal/low
+   → `enable_thinking: false` on NVIDIA thinkers; otherwise `max_tokens += GW_REASONING_HEADROOM` on thinkers.
+3. `async_post_call_success_deployment_hook` (non-streaming): empty reply (no text, no tool call) → raises
+   `InternalServerError` → the router tries the next model in the chain. Verified: `nemotron-super` with
+   `max_tokens: 60` (all reasoning) → served by `nemotron-bolt`, `attempted-fallbacks: 1`.
+4. One `GW {json}` line per call and per failure on stdout: `asked`, `group`, `served`, `fallback`, `s`,
+   `max_tokens`, `guard` (what it changed), `in`/`out`/`reason` tokens, `finish`, `chars`, `empty`, `tools`;
+   failures add `error`, `quota`, a redacted `msg`.
+
+Env: `GW_GUARD=0` disables 2–3 (logging stays); `GW_REASONING_HEADROOM` (default 8000).
+Streams: thinking control applies; empty streamed replies can't be retried mid-stream (the client sees the
+`finish_reason`, and the BFF reports it).
+
+**Model performance from real traffic:**
+```bash
+docker logs --since 24h cli-gateway-gateway-1 2>&1 | python3 cli-gateway/scripts/gwstats.py            # per backend
+docker logs --since 24h cli-gateway-gateway-1 2>&1 | python3 cli-gateway/scripts/gwstats.py --by asked # per alias
+```
+Calls, failures (top error / quota id), fallbacks, empty replies, `finish=length`, p50/p90 latency, median
+reasoning/output tokens, and an asked → served fallback table. Check this before re-ordering chains.
+
+### 9.4 Calling the gateway from a project (checklist)
+
+1. Pick by job: `light` / `*-fast` for utility work, `heavy` for quality; `gemini-flash` only for low-volume
+   work (20/day).
+2. Send `reasoning_effort: "none"` unless the task needs reasoning.
+3. Size `max_tokens` for the answer (the guard adds reasoning headroom), or omit it.
+4. Read the served model from the **headers**, never the body's `model`.
+5. Treat empty content as an error and log `finish_reason` + `usage.completion_tokens_details.reasoning_tokens`.
+6. Bulk jobs: ≤3 parallel workers on Gemini; on 429 back off (≥60 s for per-minute quota).
+7. Python inside agentcyto: use `bff/gw.py` (`gw.chat` / `gw.chat_sync` → `Reply` with `served`, `group`,
+   `fallbacks`, `finish`, token counts, `.json()`; raises `GatewayError` with `.rate_limited`). Outside
+   (e.g. Outstagram `forge/llmio.py`), copy rules 4–5.

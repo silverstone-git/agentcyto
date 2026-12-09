@@ -72,26 +72,25 @@ def units(db: DB, doc_id: str) -> list[dict]:
 
 
 def chat(prompt: str, model: str) -> dict | None:
-    import httpx
-    url = os.environ.get("GATEWAY_URL", "http://gateway:4000").rstrip("/") + "/v1/chat/completions"
+    import gw  # bff/gw.py: served model from headers, empty replies raise with finish_reason
+    url = os.environ.get("GATEWAY_URL", "http://gateway:4000")
     key = os.environ.get("LITELLM_MASTER_KEY") or os.environ.get("MASTER_KEY", "")
-    # 8000: several gateway models now reason (~3k tokens) before answering; a small cap returns no content.
-    body = {"model": model, "temperature": 0, "max_tokens": 8000, "response_format": {"type": "json_object"},
-            "messages": [{"role": "user", "content": prompt}]}
     for attempt in range(3):
         try:
-            r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=300)
-            if r.status_code == 429:
-                time.sleep(60)
-                continue
-            r.raise_for_status()
-            txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
-            txt = txt.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-            out = json.loads(txt[txt.find("{"): txt.rfind("}") + 1]) if "{" in txt else None
+            # Thinking off: the JSON fields don't need it, and Nemotron reasoning once ate the whole max_tokens.
+            rep = gw.chat_sync(url, key, model, [{"role": "user", "content": prompt}], max_tokens=4000,
+                               temperature=0, json_mode=True, reasoning_effort="none", timeout=300)
+            out = rep.json()
             if isinstance(out, list) and out and isinstance(out[0], dict):
                 out = out[0]
-            return out if isinstance(out, dict) else None
-        except Exception:  # noqa: BLE001
+            if isinstance(out, dict):
+                return out
+            print(f"  no JSON object from {rep.served} (attempt {attempt + 1})", file=sys.stderr, flush=True)
+        except gw.GatewayError as exc:
+            print(f"  gateway: {str(exc)[:200]} (attempt {attempt + 1})", file=sys.stderr, flush=True)
+            time.sleep(60 if exc.rate_limited else 3 + 5 * attempt)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  {type(exc).__name__}: {str(exc)[:200]} (attempt {attempt + 1})", file=sys.stderr, flush=True)
             time.sleep(3 + 5 * attempt)
     return None
 

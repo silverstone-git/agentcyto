@@ -10,8 +10,9 @@ model_list:
       model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
       api_key: os.environ/NVIDIA_NIM_API_KEY
   - model_name: light        # 2026-12-03: was nemotron-lightning (reasons ~2.5k tokens, 37 s for a tiny JSON reply)
-    litellm_params:
+    litellm_params:           # 2026-12-09: thinking off (726 -> 0 reasoning tokens, 12 s -> 3.5 s; docs/gateway.md)
       model: nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b
+      chat_template_kwargs: {enable_thinking: false}
       api_key: os.environ/NVIDIA_NIM_API_KEY
   - model_name: light-tool
     litellm_params:
@@ -55,6 +56,23 @@ model_list:
     litellm_params:
       model: nvidia_nim/nvidia/nemotron-3.5-lightning-30b-a3b
       api_key: os.environ/NVIDIA_NIM_API_KEY
+  # Same models with thinking off (chat_template_kwargs is the only switch NVIDIA honours; guard.py also maps
+  # reasoning_effort none|minimal|low to it). For JSON, translation, titles: 0 reasoning tokens, 2-5 s.
+  - model_name: nemotron-super-fast
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b
+      api_key: os.environ/NVIDIA_NIM_API_KEY
+      chat_template_kwargs: {enable_thinking: false}
+  - model_name: nemotron-ultra-fast
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: os.environ/NVIDIA_NIM_API_KEY
+      chat_template_kwargs: {enable_thinking: false}
+  - model_name: nemotron-lightning-fast
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3.5-lightning-30b-a3b
+      api_key: os.environ/NVIDIA_NIM_API_KEY
+      chat_template_kwargs: {enable_thinking: false}
   - model_name: nemotron-bolt
     litellm_params:
       model: nvidia_nim/nvidia/nemotron-3.5-bolt-e4b
@@ -93,6 +111,9 @@ litellm_settings:
   request_timeout: 900       # CLI agent turns can take minutes
   custom_provider_map:
     - {"provider": "cli", "custom_handler": cli_provider.handler}
+  # guard.py: thinking control per deployment (incl. fallbacks), empty replies -> fallback, one "GW {...}" log
+  # line per call/failure (scripts/gwstats.py). GW_GUARD=0 turns the guard off, logging stays.
+  callbacks: guard.handler
 
 router_settings:
   num_retries: 2
@@ -109,12 +130,15 @@ router_settings:
     # API (muse-spark*) answer 402 "Billing verification failed", so they are in no chain until
     # billing is fixed; they stay selectable directly.
     # Mode aliases.
-    - {"heavy": ["claude-cli", "nemotron-ultra", "nemotron-super", "gemini-flash", "nemotron-lightning", "agy-cli"]}
-    - {"heavy-tool": ["nemotron-super", "nemotron-lightning", "gemini-flash", "gemini-flash-lite", "nemotron-bolt"]}
+    # 2026-12-09: gemini-flash (= gemini-3.8-flash) is on Google's FREE tier: 20 requests/day per key (2 keys).
+    # It is out of quota most of the day, so it sits at the end of every chain (agy-cli stays last in heavy: it
+    # fails slowly). Utility chains fall back to the thinking-off aliases. Measurements: docs/gateway.md.
+    - {"heavy": ["claude-cli", "nemotron-ultra", "nemotron-super", "nemotron-lightning", "gemini-flash", "agy-cli"]}
+    - {"heavy-tool": ["nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     - {"light": ["gemini-flash-lite", "nemotron-bolt", "claude-cli"]}
-    - {"light-tool": ["nemotron-super", "gemini-flash-lite", "gemini-flash", "nemotron-bolt"]}
+    - {"light-tool": ["nemotron-super", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # Concrete chat aliases.
-    - {"claude-cli": ["nemotron-ultra", "nemotron-super", "gemini-flash", "agy-cli"]}
+    - {"claude-cli": ["nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
     - {"claude-cli-opus": ["claude-cli", "nemotron-ultra", "nemotron-super"]}
     - {"agy-cli": ["claude-cli", "nemotron-super", "gemini-flash"]}
     - {"muse-cli": ["claude-cli", "nemotron-super", "gemini-flash"]}
@@ -122,10 +146,14 @@ router_settings:
     - {"muse-cli-ember": ["claude-cli", "nemotron-super"]}
     - {"nemotron-ultra": ["nemotron-super", "claude-cli", "gemini-flash"]}
     - {"nemotron-super": ["nemotron-ultra", "nemotron-lightning", "gemini-flash"]}
-    - {"nemotron-bolt": ["gemini-flash-lite", "nemotron-super"]}
+    - {"nemotron-super-fast": ["nemotron-ultra-fast", "gemini-flash-lite", "nemotron-bolt"]}
+    - {"nemotron-ultra-fast": ["nemotron-super-fast", "gemini-flash-lite"]}
+    - {"nemotron-lightning-fast": ["nemotron-bolt", "gemini-flash-lite"]}
+    - {"nemotron-bolt": ["gemini-flash-lite", "nemotron-super-fast"]}
     - {"nemotron-lightning": ["nemotron-bolt", "gemini-flash-lite"]}
-    - {"gemini-flash": ["nemotron-super", "gemini-flash-lite"]}
-    - {"gemini-flash-lite": ["nemotron-bolt", "nemotron-super"]}
+    # gemini-flash out of quota -> its own family first (fast, no reasoning trap), then a thinking-off Nemotron.
+    - {"gemini-flash": ["gemini-flash-lite", "nemotron-super-fast"]}
+    - {"gemini-flash-lite": ["nemotron-bolt", "nemotron-super-fast"]}
     - {"muse-spark": ["claude-cli-opus", "nemotron-ultra", "nemotron-super"]}
     - {"muse-spark-cheap": ["nemotron-super", "claude-cli"]}
     # Agent models intentionally have NO fallback: never hand a half-finished
