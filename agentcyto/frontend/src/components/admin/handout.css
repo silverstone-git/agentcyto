@@ -62,9 +62,16 @@
     overflow: visible !important; position: static !important; }
   .ho-print-root { background: #fff; min-height: 0; }
   .ho-print-wrap { max-width: none; margin: 0; padding: 0; }
-  .ho-print-bar { display: none !important; }
+  .ho-print-bar, .ho-warn { display: none !important; }
+  .ho-bad { outline: none !important; background: none !important; }
   .ho-paper { padding: 0; border-radius: 0; font-size: 9.6pt; }
   .ho-cover h1 { font-size: 25pt; }
   .ho-entry { border-radius: 3mm; }
   .ho-entry h2 { font-size: 11.6pt; }
 }
+
+/* LaTeX problems: flagged on screen only */
+.ho-warn { border: 1px solid #fca5a5; background: #fef2f2; color: #991b1b; border-radius: 8px; padding: 8px 12px;
+  margin-bottom: 14px; font-size: 12px; }
+.ho-warn ul { margin: 4px 0 0; padding-left: 18px; }
+.ho-bad { outline: 1.5px solid #ef4444; outline-offset: 1px; background: #fef2f2; border-radius: 2px; }

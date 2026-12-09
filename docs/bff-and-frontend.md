@@ -78,8 +78,15 @@ the KB skills to cite and the entry count. A background task then:
 2. **Plan** (`heavy`): most-asked topic list + N+10 candidate entries (general forms, ranked, search keywords).
 3. **Retrieve**: KB retrieval per candidate with the `topic` profile, lexical + enrichment (no LLM).
 4. **Select** (`heavy`): final N, non-redundant, ranked, with passage citations.
-5. **Write** (`heavy`, 10 entries per call): LaTeX formula, explanation, special cases.
-Heavy calls: N/10 + 2 (5 for 30 entries); usage rows `handout:plan|select|write`, session `admin:handouts`.
+5. **Write** (`heavy`, 10 entries per call): LaTeX formula, explanation, special cases. The prompt requires all
+   maths in text fields inside `$...$` (2026-12-09: models left bare `\beta`, `x^{2}` there, which printed raw).
+6. **LaTeX check** (`latex_problems`, `fix_latex`): every field is linted (bare LaTeX outside `$...$`, odd `$`,
+   unbalanced braces, `\left/\right`, `\begin/\end`). Only failing fields go back to `heavy` (8 per call, ≤2
+   rounds), and each reply is re-linted on its own. Fields that still fail keep their text and are listed in the
+   entry's `latex_issues`; the step is never fatal. The UI does the full KaTeX check: bad spots get a red outline
+   and a "N maths problems" box on screen (both hidden in print).
+Heavy calls: N/10 + 2 (5 for 30 entries), plus `handout:fix-latex` calls only when something fails;
+usage rows `handout:plan|select|write|fix-latex`, session `admin:handouts`.
 The writer model is `HANDOUT_MODEL` (default `heavy`). At most 2 run at once; a restart marks running ones failed
 ("Interrupted… press Resume").
 

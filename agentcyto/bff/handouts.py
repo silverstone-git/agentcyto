@@ -10,6 +10,10 @@ Pipeline (one background task per handout; progress is written to the `handouts`
                no LLM: cheap and as good on topic queries).
   4. Select    heavy: final N, non-redundant (no special case of another entry), ranked, with citations.
   5. Write     heavy, batches of 10: formula (LaTeX), explanation, special cases.
+  5b. Check    every field is linted for LaTeX (bare LaTeX outside $...$, odd $, unbalanced braces,
+               \\left/\\right, \\begin/\\end). Only failing fields go back to heavy (batches of 8), and each
+               reply is re-linted on its own; a field that still fails keeps its text and is listed in
+               entry["latex_issues"] so the admin page flags it. One bad field never fails the handout.
   6. Render    Markdown (stored); the admin UI renders the same entries for print -> PDF.
 
 About N/10 + 2 heavy calls per handout (5 for 30 entries).
@@ -65,11 +69,61 @@ For each entry give:
 - "latex": the main formula in its most general useful form (KaTeX-compatible, no $ delimiters; "" for a pure factoid),
 - "description": 2-4 sentences: what the symbols mean, when it applies / conditions, a quick-use tip or common trap,
 - "special_cases": the useful special cases or limits folded into this entry, one short line ("" if none).
+Maths in "description" and "special_cases": EVERY formula, symbol with a sub/superscript, or LaTeX command
+must be inside single $...$ (KaTeX inline), e.g. "where $Z=\\sum_s e^{{-\\beta E_s}}$ and $T_c$". Never leave
+LaTeX (\\beta, x^{{2}}, \\frac...) outside $...$, and never use $$, \\( \\) or \\[ \\] there.
 Follow the cited textbook passages' conventions when given; be exactly correct.
 Return JSON only: {{"entries": [{{"n": 1, "latex": "...", "description": "...", "special_cases": "..."}}]}}
 
 Entries:
 {items}"""
+
+
+FIX_LATEX = """These text fields from a {subject} exam handout ({exam}) have broken maths markup. Rewrite each field
+so that it renders in KaTeX: in title/description/special_cases ALL maths (LaTeX commands, sub/superscripts,
+formulas) goes inside single $...$, plain prose stays outside, never $$ or \\( \\) / \\[ \\]; a "latex" field is
+one display formula with no $ at all. Keep the wording, facts, numbers and order EXACTLY the same; change only
+the maths markup.{retry}
+Return JSON only: {{"fields": [{{"id": "...", "text": "..."}}]}}
+
+Fields:
+{items}"""
+
+LATEX_FIELDS = ("latex", "title", "description", "special_cases")
+_RAW_TEX = re.compile(r"\\[a-zA-Z]+|\\[,;!{}]|[_^]\{")
+
+
+def latex_problems(field: str, text) -> list[str]:
+    """Cheap structural LaTeX lint for one field (the browser does the full KaTeX check)."""
+    s = str(text or "")
+    if not s.strip():
+        return []
+    probs: list[str] = []
+    if field == "latex":
+        maths = [s.strip().strip("$")]
+    else:
+        if s.count("$") % 2:
+            return ["odd number of $"]
+        if "$$" in s:
+            probs.append("display $$ inside text")
+        maths = re.findall(r"\$([^$]+)\$", s)
+        m = _RAW_TEX.search(re.sub(r"\$[^$]+\$", " ", s))
+        if m:
+            probs.append(f'LaTeX outside $...$ ("{m.group(0)}")')
+    for t in maths:
+        u = re.sub(r"\\\\|\\[{}]", "", t)
+        depth = 0
+        for ch in u:
+            depth += (ch == "{") - (ch == "}")
+            if depth < 0:
+                break
+        if depth:
+            probs.append("unbalanced braces")
+        if len(re.findall(r"\\left(?![a-zA-Z])", t)) != len(re.findall(r"\\right(?![a-zA-Z])", t)):
+            probs.append("unmatched \\left/\\right")
+        if sorted(re.findall(r"\\begin\{(\w+\*?)\}", t)) != sorted(re.findall(r"\\end\{(\w+\*?)\}", t)):
+            probs.append("unmatched \\begin/\\end")
+    return probs
 
 
 class HandoutJob:
@@ -131,6 +185,52 @@ class HandoutJob:
                          f"{str(exc)[:300]}", "warn")
                 await asyncio.sleep(5 * (attempt + 1))
         raise RuntimeError(f"{purpose} failed: {str(last)[:300]}")
+
+    async def fix_latex(self, fin: list[dict], exam: str, subject: str) -> None:
+        """Lint every field; re-ask heavy only for failing fields, each checked on its own."""
+        todo = {f"{f['n']}.{k}": str(f.get(k) or "") for f in fin for k in LATEX_FIELDS if latex_problems(k, f.get(k))}
+        by_n = {str(f["n"]): f for f in fin}
+        why = {fid: latex_problems(fid.split(".", 1)[1], txt)[0] for fid, txt in todo.items()}
+        if todo:
+            self.stage(f"Fixing LaTeX in {len(todo)} field(s)", entries=fin)
+            self.log("LaTeX check: " + ", ".join(f"{fid} ({why[fid]})" for fid in list(todo)[:12])
+                     + (" ..." if len(todo) > 12 else ""), "warn")
+        for attempt in range(2):
+            if not todo:
+                break
+            ids = list(todo)
+            for i in range(0, len(ids), 8):
+                chunk = ids[i:i + 8]
+                items = "\n\n".join(f"id={fid} ({fid.split('.', 1)[1]}):\n{todo[fid]}" for fid in chunk)
+                retry = ("\nA previous attempt still failed: " + "; ".join(f"{fid}: {why[fid]}" for fid in chunk)
+                         if attempt else "")
+                try:
+                    out = await self.heavy("fix-latex", FIX_LATEX.format(exam=exam, subject=subject, items=items,
+                                                                         retry=retry), max_tokens=8000)
+                except Exception as exc:  # noqa: BLE001  a failed batch only leaves its own fields as they were
+                    self.log(f"fix-latex: batch {chunk[0]}.. failed ({str(exc)[:160]}); keeping those fields", "warn")
+                    continue
+                for x in out.get("fields") or []:
+                    fid = str(x.get("id") or "")
+                    if fid not in chunk or fid not in todo:
+                        continue
+                    n, key = fid.split(".", 1)
+                    txt = str(x.get("text") or "").strip()
+                    probs = latex_problems(key, txt)
+                    if not txt or len(txt) < 0.6 * len(todo[fid]):
+                        probs = ["reply dropped content"]
+                    if probs:
+                        why[fid] = probs[0]
+                        continue
+                    by_n[n][key] = txt
+                    todo.pop(fid)
+        for f in fin:
+            f["latex_issues"] = [k for k in LATEX_FIELDS if f"{f['n']}.{k}" in todo]
+        if todo:
+            self.log(f"LaTeX check: {len(todo)} field(s) still fail and are flagged on the page: "
+                     + ", ".join(f"{fid} ({why[fid]})" for fid in todo), "warn")
+        else:
+            self.log("LaTeX check: all fields clean")
 
     # -- stages ------------------------------------------------------------- #
     async def research(self, exam: str, subject: str, focus: str) -> dict:
@@ -315,6 +415,11 @@ class HandoutJob:
                         f[key] = str(got.get(f["n"], {}).get(key) or "")
                 written.update(f["n"] for f in batch)
                 self.save(fin=fin, written=sorted(written))
+            # 5b. LaTeX check + targeted repair (never fatal)
+            try:
+                await self.fix_latex(fin, exam, subject)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"LaTeX check skipped: {str(exc)[:300]}", "warn")
             # 6. render
             self.db.handout_update(self.hid, status="done", stage="Done", entries=fin, ckpt=None,
                                    markdown=render_markdown(exam, subject, focus, fin, research))

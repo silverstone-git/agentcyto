@@ -9,12 +9,51 @@ import type { Handout, HandoutEntry, HandoutSource } from '../../lib/api'
 
 const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
+/** Render one formula. A bad formula is isolated: it shows as a red-outlined fallback, the rest still renders. */
 function tex(src: string, display: boolean): string {
   try {
-    return katex.renderToString(src, { displayMode: display, throwOnError: false, strict: 'ignore', output: 'html' })
-  } catch {
-    return `<code>${esc(src)}</code>`
+    return katex.renderToString(src, { displayMode: display, throwOnError: true, strict: 'ignore', output: 'html' })
+  } catch (err) {
+    const why = esc(String((err as Error)?.message || err).split('\n')[0])
+    try {
+      return `<span class="ho-bad" title="${why}">${katex.renderToString(src, { displayMode: display, throwOnError: false, strict: 'ignore', output: 'html' })}</span>`
+    } catch {
+      return `<code class="ho-bad" title="${why}">${esc(src)}</code>`
+    }
   }
+}
+
+const RAW_TEX = /\\[a-zA-Z]+|\\[,;!{}]|[_^]\{/
+
+/** Problems in one field: KaTeX parse errors, odd $, LaTeX left outside $…$ (it would print as raw text). */
+export function fieldProblems(field: string, value: unknown): string[] {
+  const s = String(value ?? '')
+  if (!s.trim()) return []
+  const out: string[] = []
+  const tryTex = (src: string, display: boolean) => {
+    try { katex.renderToString(src, { displayMode: display, throwOnError: true, strict: 'ignore' }) }
+    catch (err) { out.push(String((err as Error)?.message || err).split('\n')[0]) }
+  }
+  if (field === 'latex') {
+    splitTop(s.trim().replace(/^\$+|\$+$/g, '')).forEach((p) => tryTex(p, true))
+    return out
+  }
+  if ((s.match(/\$/g) || []).length % 2) return ['odd number of $']
+  for (const m of s.matchAll(/\$([^$]+)\$/g)) tryTex(m[1], false)
+  const raw = RAW_TEX.exec(s.replace(/\$[^$]+\$/g, ' '))
+  if (raw) out.push(`LaTeX outside $…$ ("${raw[0]}")`)
+  return out
+}
+
+/** Every failing field in the handout, e.g. [{n: 3, field: 'description', msg: …}]. */
+export function handoutProblems(entries: HandoutEntry[]) {
+  const out: { n: number; field: string; msg: string }[] = []
+  for (const e of entries) {
+    for (const field of ['latex', 'title', 'description', 'special_cases'] as const) {
+      for (const msg of fieldProblems(field, e[field])) out.push({ n: e.n, field, msg })
+    }
+  }
+  return out
 }
 
 /** a_{bc} / a_b -> subscript, a^{bc} / a^b -> superscript, in already-escaped plain text. */
@@ -34,7 +73,8 @@ function scripts(t: string): string {
 export function rich(s: unknown): string {
   return String(s ?? '')
     .split(/(\$[^$]+\$)/g)
-    .map((p) => (/^\$[^$]+\$$/.test(p) ? tex(p.slice(1, -1), false) : scripts(esc(p))))
+    .map((p) => (/^\$[^$]+\$$/.test(p) ? tex(p.slice(1, -1), false)
+      : RAW_TEX.test(p) ? `<span class="ho-bad" title="LaTeX outside $…$">${scripts(esc(p))}</span>` : scripts(esc(p))))
     .join('')
 }
 
@@ -136,8 +176,16 @@ export default function HandoutDocument({ h }: { h: Handout }) {
   const cited = entries.filter((e) => (e.sources || []).length).length
   const topics = (h.research?.most_asked || []).filter((t) => t && t.topic)
   const sources = h.research?.sources || []
+  const problems = handoutProblems(entries)
   return (
     <div className="ho-paper" style={{ ['--ho-a' as any]: accentFor(h.subject) }}>
+      {problems.length > 0 && (
+        <div className="ho-warn">
+          <b>{problems.length} maths problem{problems.length > 1 ? 's' : ''} (outlined in red; not shown in print)</b>
+          <ul>{problems.slice(0, 12).map((p, i) => <li key={i}>#{p.n} {p.field}: {p.msg}</li>)}</ul>
+          {problems.length > 12 && <div>… and {problems.length - 12} more</div>}
+        </div>
+      )}
       <section className="ho-cover">
         <div className="ho-kicker">Exam handout · {h.exam}</div>
         <h1>{h.subject}</h1>

@@ -310,6 +310,8 @@ export type HandoutEntry = {
   n: number; title: string; topic?: string; kind?: 'equation' | 'rule' | 'factoid' | string
   latex?: string; description?: string; special_cases?: string
   sources?: HandoutSource[]; derivation_in_cite?: boolean
+  /** fields the server's LaTeX check could not repair */
+  latex_issues?: string[]
 }
 export type Handout = {
   id: string; exam: string; subject: string
