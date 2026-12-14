@@ -10,6 +10,7 @@ type MessageBubbleProps = {
   sources?: any[] // retrieval hits: [n] in the text refers to sources[n-1]
   onCite?: (n: number) => void
   onReply?: () => void
+  images?: string[] // attached image URLs (user messages)
 }
 
 // Server wraps replies as: [In reply to my|the assistant's earlier message: "..."]\n\n<text>
@@ -36,7 +37,7 @@ export function QuoteChip({ who, quote, onClear }: { who: 'user' | 'assistant'; 
   )
 }
 
-export default function MessageBubble({ role, content, model, meta, sources = [], onCite, onReply }: MessageBubbleProps) {
+export default function MessageBubble({ role, content, model, meta, sources = [], onCite, onReply, images = [] }: MessageBubbleProps) {
   const citations = sources.length
   const webHits = sources.filter((h) => h.kind === 'web' && h.url)
   const webSet = new Set<number>(webHits.map((h) => h.n))
@@ -128,6 +129,16 @@ export default function MessageBubble({ role, content, model, meta, sources = []
         style={{ transform: `translateX(${dx}px)`, transition: dx ? 'none' : 'transform .2s ease' }}
       >
         {reply && <div className="mb-2"><QuoteChip who={reply.who} quote={reply.quote} /></div>}
+        {images.length > 0 && (
+          <div className={`mb-2 grid gap-1.5 ${images.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {images.map((src, i) => (
+              <a key={i} href={src} target="_blank" rel="noreferrer noopener" title="Open image">
+                <img src={src} alt={`Attached image ${i + 1}`} loading="lazy"
+                  className="block max-h-64 w-full rounded-lg object-cover bg-black/20" />
+              </a>
+            ))}
+          </div>
+        )}
         {isUser
           ? <div className="whitespace-pre-wrap">{body}</div>
           : <Markdown text={body} citations={citations} onCite={onCite} web={webSet} />}

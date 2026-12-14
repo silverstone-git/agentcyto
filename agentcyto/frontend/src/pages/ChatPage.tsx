@@ -1,8 +1,9 @@
 import { PREFIX } from '../lib/prefix'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Send, StopCircle, Loader2, FileText, Sparkles, BookOpen, MoreHorizontal, Pencil, Trash2, Wand2, MessageSquare, Search, SlidersHorizontal, Shrink, Eraser, KeyRound, Globe, ChevronRight } from 'lucide-react'
+import { Plus, Send, StopCircle, Loader2, FileText, Sparkles, BookOpen, MoreHorizontal, Pencil, Trash2, Wand2, MessageSquare, Search, SlidersHorizontal, Shrink, Eraser, KeyRound, Globe, ChevronRight, ImagePlus, X } from 'lucide-react'
 import { api, Message, Session, ModesConfig, SearchResult } from '../lib/api'
+import { MAX_IMAGES, imageFiles, imageToDataUrl } from '../lib/images'
 import { ChatSettings, Provider, byokPayload, loadProviders, loadSettings, saveProviders, saveSettings } from '../lib/providers'
 import ModelMenu from '../components/chat/ModelMenu'
 import SearchModal from '../components/chat/SearchModal'
@@ -35,6 +36,9 @@ export default function ChatPage() {
   const [ctxBusy, setCtxBusy] = useState<'summarize' | 'clear' | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const [input, setInput] = useState('')
+  const [pics, setPics] = useState<string[]>([])       // images to send with the next message (data URLs)
+  const lastPicsRef = useRef<string[]>([])               // what the last message carried (for Retry)
+  const fileRef = useRef<HTMLInputElement>(null)
   const [streaming, setStreaming] = useState(false)
   const [attempt, setAttempt] = useState<number | null>(null)
   const [kbDocs, setKbDocs] = useState<any[]>([])
@@ -308,9 +312,23 @@ export default function ChatPage() {
     } finally { setCtxBusy(null) }
   }
 
+  const addPics = async (files: File[]) => {
+    if (!files.length) return
+    const room = MAX_IMAGES - pics.length
+    if (room <= 0) { setError(`At most ${MAX_IMAGES} images per message`); return }
+    try {
+      const urls = await Promise.all(files.slice(0, room).map(imageToDataUrl))
+      setPics((prev) => [...prev, ...urls].slice(0, MAX_IMAGES))
+      if (files.length > room) setError(`Only the first ${MAX_IMAGES} images were added`)
+    } catch (err: any) { setError(err.message) }
+  }
+  const imageUrls = (msg: Message): string[] => (msg.meta?.images || []).map((i: any) =>
+    i.preview || `${PREFIX}/api/sessions/${sessionId}/images/${i.name}`)
+
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault()
-    const text = input.trim()
+    const sentPics = pics
+    const text = input.trim() || (sentPics.length ? (sentPics.length > 1 ? 'What do these images show?' : 'What does this image show?') : '')
     if (!text) return
 
     setError(null)
@@ -323,9 +341,12 @@ export default function ChatPage() {
       content: replyTo
         ? `[In reply to ${replyTo.role === 'assistant' ? "the assistant's" : 'my'} earlier message: "${replyTo.content.replace(/\s+/g, ' ').slice(0, 600)}"]\n\n${text}`
         : text,
+      ...(sentPics.length ? { meta: { images: sentPics.map((preview) => ({ preview })) } } : {}),
     }
     setMessages((prev) => [...prev, userMsg])
     setInput('')
+    setPics([])
+    lastPicsRef.current = sentPics
     setReplyTo(null)
     inputRef.current?.focus()
 
@@ -335,6 +356,7 @@ export default function ChatPage() {
     try {
       const body = buildBody(text)
       if (replyTo) body.reply_to = replyTo
+      if (sentPics.length) body.images = sentPics
 
       const job = await api.chat(body)
       activeJobRef.current = job.job_id
@@ -366,6 +388,7 @@ export default function ChatPage() {
     startedAtRef.current = Date.now()
     try {
       const body = buildBody(messages[messages.length - 1]?.content || '')
+      if (lastPicsRef.current.length) body.images = lastPicsRef.current
       const job = await api.chat(body)
       activeJobRef.current = job.job_id
       resetLive()
@@ -642,6 +665,7 @@ export default function ChatPage() {
                 <MessageBubble
                   role={msg.role}
                   content={msg.content}
+                  images={msg.role === 'user' ? imageUrls(msg) : undefined}
                   model={msg.role === 'assistant' ? (msg.model || undefined) : undefined}
                   sources={msg.meta?.retrieval?.hits || []}
                   onCite={(n) => { const h = msg.meta?.retrieval?.hits?.find((x: any) => x.n === n); if (h) setCiteHit(h) }}
@@ -707,7 +731,21 @@ export default function ChatPage() {
                   )}
                 </div>
               )}
+              {pics.length > 0 && (
+                <div className="flex gap-2 px-3 pt-2 overflow-x-auto">
+                  {pics.map((src, i) => (
+                    <div key={i} className="relative shrink-0">
+                      <img src={src} alt={`Image ${i + 1} to send`} className="h-16 w-16 rounded-lg object-cover border border-surface-border" />
+                      <button type="button" onClick={() => setPics((p) => p.filter((_, j) => j !== i))}
+                        className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-surface-elevated border border-surface-border text-ink-200 flex items-center justify-center hover:text-ink-50"
+                        aria-label="Remove image"><X className="w-3 h-3" /></button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="flex items-end gap-1 pl-1.5 pr-2 py-2">
+              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden
+                onChange={(e) => { addPics(Array.from(e.target.files || [])); e.target.value = '' }} />
               <div className="relative shrink-0">
                 <button
                   type="button"
@@ -794,10 +832,22 @@ export default function ChatPage() {
                 <Globe className="w-[18px] h-[18px]" />
                 {settings.webSearch && <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-success ring-2 ring-surface-card" />}
               </button>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={pics.length >= MAX_IMAGES}
+                className={`relative h-10 w-10 shrink-0 rounded-xl flex items-center justify-center transition-colors disabled:opacity-30 ${pics.length ? 'bg-brand-500/15 text-brand-400' : 'text-ink-400 hover:bg-surface-border'}`}
+                title={`Attach images (up to ${MAX_IMAGES}; you can also paste or drop them)`}
+                aria-label="Attach images"
+              >
+                <ImagePlus className="w-[18px] h-[18px]" />
+              </button>
               <textarea
                 ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => { const f = imageFiles(e.clipboardData); if (f.length) { e.preventDefault(); addPics(f) } }}
+                onDrop={(e) => { const f = imageFiles(e.dataTransfer); if (f.length) { e.preventDefault(); addPics(f) } }}
                 placeholder={replyTo ? 'Reply…' : kbOn ? (settings.webSearch ? 'Ask — searching your books and the web…' : 'Ask about your Knowledge Bank…') : settings.webSearch ? 'Ask — searching the web…' : 'Message agentcyto…'}
                 rows={1}
                 className="flex-1 min-w-0 resize-none bg-transparent border-none outline-none py-2 text-ink-100 text-sm leading-relaxed focus:ring-0 placeholder-ink-600"
@@ -832,9 +882,9 @@ export default function ChatPage() {
                 {!streaming ? (
                   <button
                     type="submit"
-                    disabled={!input.trim()}
+                    disabled={!input.trim() && !pics.length}
                     className={`p-2.5 rounded-xl transition-all ${
-                      input.trim()
+                      input.trim() || pics.length
                         ? 'bg-brand-600 text-white shadow-glow hover:bg-brand-500'
                         : 'bg-surface-border text-ink-500 hover:bg-surface-border/50'
                     }`}

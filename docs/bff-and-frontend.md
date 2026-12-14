@@ -146,6 +146,20 @@ upstream exposes it — NIM models do, CLI models do not), `delta` (answer text,
 `done` (final text, model, usage), `job_error`, `stream_error`. Events are journaled in
 `job_events`, so a reconnect with `after=<last id>` replays them.
 
+### Image attachments (2026-12-14)
+
+- Composer: the image button, paste or drop adds up to 4 images (`frontend/src/lib/images.ts`). Each is fitted
+  into ~220 KB as a data URL (JPEG ≤ 1568 px unless already small), because nginx keeps its default 1 MB body
+  limit. Raise `client_max_body_size` for `/agentcyto/` first if you want full-size images.
+- `POST /api/chat` takes `images: [data URLs]`. `bff/attachments.py` checks type by magic bytes and size (≤ 5 MB),
+  stores them in `/state/uploads/<session>/<sha>.<ext>` and records `{"images": [{name, type}]}` in the user
+  message's `meta`. `GET /api/sessions/{id}/images/{name}` serves them; deleting a session deletes them.
+- Upstream: the newest 2 user turns with images are sent as OpenAI `image_url` parts (older ones become a
+  "[n images attached earlier]" note). LiteLLM models take them as is; the gateway's Claude CLI provider sends the
+  newest message's images through `claude -p --input-format stream-json` (agy/muse still see "[image omitted]").
+  BYOK converts them for Anthropic (base64 blocks) and Gemini (`inline_data`).
+- Tests: `python agentcyto/bff/tests/test_attachments.py`.
+
 ## Frontend
 
 ```

@@ -116,6 +116,33 @@ def _text(content: Any) -> str:
     return str(content)
 
 
+_DATA_URL_RE = re.compile(r"^data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$")
+MAX_CLI_IMAGES = 8
+
+
+def _images(content: Any) -> list[tuple[str, str]]:
+    """(media_type, base64) of the data-URL images in a message (claude -p takes base64 blocks only)."""
+    out: list[tuple[str, str]] = []
+    if not isinstance(content, list):
+        return out
+    for p in content:
+        if not isinstance(p, dict) or p.get("type") not in ("image_url", "image", "input_image"):
+            continue
+        url = p.get("image_url")
+        url = url.get("url") if isinstance(url, dict) else url
+        m = _DATA_URL_RE.match(url or "") if isinstance(url, str) else None
+        if m:
+            out.append((m[1], "".join(m[2].split())))
+    return out[:MAX_CLI_IMAGES]
+
+
+def claude_stdin(prompt: str, images: list[tuple[str, str]]) -> str:
+    """One stream-json user message: the prompt plus image blocks (`--input-format stream-json`)."""
+    blocks: list[dict] = [{"type": "text", "text": prompt}]
+    blocks += [{"type": "image", "source": {"type": "base64", "media_type": mt, "data": b64}} for mt, b64 in images]
+    return json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"
+
+
 def _norm(msg: dict) -> tuple[str, str]:
     """Role + text form used for hashing and transcripts."""
     role = msg.get("role", "user")
@@ -247,10 +274,12 @@ def _status_for(msg: str) -> int:
 
 
 def build_command(spec: Spec, prompt: str, system: str, session_id: str | None,
-                  cwd: str) -> tuple[list[str], str | None, str | None]:
+                  cwd: str, images: list[tuple[str, str]] | None = None) -> tuple[list[str], str | None, str | None]:
     """Return (argv, stdin_text, cleanup_path)."""
     if spec.tool == "claude":
         argv = [CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        if images:  # the newest message's images go in as content blocks
+            argv += ["--input-format", "stream-json"]
         if session_id:
             argv += ["--resume", session_id]
         if spec.cli_model:
@@ -261,7 +290,7 @@ def build_command(spec: Spec, prompt: str, system: str, session_id: str | None,
             argv += ["--tools", "", "--disable-slash-commands"]
         if system and SYSTEM_MODE == "append":
             argv += ["--append-system-prompt", system[:SYSTEM_PROMPT_LIMIT]]
-        return argv, prompt, None  # prompt always via stdin
+        return argv, (claude_stdin(prompt, images) if images else prompt), None  # prompt always via stdin
 
     if spec.tool == "muse":
         os.makedirs(SCRATCH_DIR, exist_ok=True)
@@ -341,13 +370,14 @@ def _semaphore() -> asyncio.Semaphore:
 
 
 async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
-                  workspace_id: str | None = None) -> AsyncIterator[str | Result]:
+                  workspace_id: str | None = None,
+                  images: list[tuple[str, str]] | None = None) -> AsyncIterator[str | Result]:
     """Yield text deltas (str) as they arrive, then one final Result."""
     if spec.tool == "muse" and not session_id:
         session_id = str(uuid.uuid4())
     cwd = os.path.join(WORKSPACE_DIR, workspace_id) if (spec.agent and workspace_id) else spec.cwd
     os.makedirs(cwd, exist_ok=True)
-    argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd)
+    argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
     try:
         async with _semaphore():
             try:
@@ -477,6 +507,8 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
     spec = parse_model(model)
     system, convo = split_messages(messages)
     history, latest = convo[:-1], convo[-1][1]
+    last = next((m for m in reversed(messages) if m.get("role") not in ("system", "developer")), {})
+    images = _images(last.get("content")) if last.get("role") == "user" and spec.tool == "claude" else []
 
     session_id = store().get(history_key(spec, history, session)) if history else None
     # Per-conversation workspace for agent models. The BFF supplies a validated
@@ -498,7 +530,7 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
 
     final: Result | None = None
     emitted = False
-    async for item in run_cli(spec, prompt, system, session_id, workspace_id):
+    async for item in run_cli(spec, prompt, system, session_id, workspace_id, images):
         if isinstance(item, Result):
             final = item
         else:
@@ -508,7 +540,7 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
     # Stale session (e.g. CLI state wiped): replay once into a fresh session.
     if final and final.error and session_id and not emitted and _status_for(final.error) not in (429, 401):
         final = None
-        async for item in run_cli(spec, transcript_prompt(history, latest), system, None, workspace_id):
+        async for item in run_cli(spec, transcript_prompt(history, latest), system, None, workspace_id, images):
             if isinstance(item, Result):
                 final = item
             else:

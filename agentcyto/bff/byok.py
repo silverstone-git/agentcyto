@@ -11,6 +11,7 @@ be pointed at loopback / private / link-local addresses (SSRF).
 import asyncio
 import ipaddress
 import json
+import re
 import socket
 from typing import AsyncIterator
 from urllib.parse import urlsplit
@@ -60,16 +61,63 @@ async def validate_cfg(cfg: dict, need_model: bool = True) -> dict:
             "label": str(cfg.get("label") or "")[:60]}
 
 
+def _parts(content) -> list[dict]:
+    """OpenAI-style parts of a message: a string becomes one text part."""
+    if isinstance(content, list):
+        return [p for p in content if isinstance(p, dict)]
+    return [{"type": "text", "text": content or ""}]
+
+
+def _empty(content) -> bool:
+    if isinstance(content, list):
+        return not any(p.get("type") == "image_url" or (p.get("text") or "").strip() for p in _parts(content))
+    return not (content or "").strip()
+
+
 def _merge(messages: list[dict]) -> list[dict]:
     """Drop empties and merge consecutive same-role turns (strict APIs need alternation)."""
     out: list[dict] = []
     for m in messages:
-        if not (m.get("content") or "").strip():
+        if _empty(m.get("content")):
             continue
         if out and out[-1]["role"] == m["role"]:
-            out[-1] = {"role": m["role"], "content": out[-1]["content"] + "\n\n" + m["content"]}
+            a, b = out[-1]["content"], m["content"]
+            joined = a + "\n\n" + b if isinstance(a, str) and isinstance(b, str) else _parts(a) + _parts(b)
+            out[-1] = {"role": m["role"], "content": joined}
         else:
             out.append({"role": m["role"], "content": m["content"]})
+    return out
+
+
+_DATA_URL = re.compile(r"^data:([\w/.+-]+);base64,(.+)$", re.S)
+
+
+def _image(p: dict) -> tuple[str, str] | None:
+    url = p.get("image_url")
+    url = url.get("url") if isinstance(url, dict) else url
+    m = _DATA_URL.match(url or "") if isinstance(url, str) else None
+    return (m[1], m[2]) if m else None
+
+
+def _anthropic_content(content):
+    if isinstance(content, str):
+        return content
+    out = []
+    for p in _parts(content):
+        if p.get("type") == "image_url" and (img := _image(p)):
+            out.append({"type": "image", "source": {"type": "base64", "media_type": img[0], "data": img[1]}})
+        elif p.get("type") == "text":
+            out.append({"type": "text", "text": p.get("text", "")})
+    return out
+
+
+def _gemini_parts(content) -> list[dict]:
+    out = []
+    for p in _parts(content):
+        if p.get("type") == "image_url" and (img := _image(p)):
+            out.append({"inline_data": {"mime_type": img[0], "data": img[1]}})
+        elif p.get("type") == "text":
+            out.append({"text": p.get("text", "")})
     return out
 
 
@@ -113,7 +161,7 @@ async def stream_chat(cfg: dict, messages: list[dict], temperature: float | None
                       max_tokens: int | None = None) -> AsyncIterator[tuple[str, object]]:
     """Yield ("delta", str), ("thinking", str), ("usage", dict) and ("model", str)."""
     api_type, base, key, model = cfg["api_type"], cfg["base_url"], cfg["api_key"], cfg["model"]
-    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system" and isinstance(m["content"], str))
     turns = _merge([m for m in messages if m["role"] in ("user", "assistant")])
 
     if api_type == "openai":
@@ -129,7 +177,8 @@ async def stream_chat(cfg: dict, messages: list[dict], temperature: float | None
         url = f"{_anthropic_root(base)}/v1/messages"
         headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION,
                    "Content-Type": "application/json"}
-        body = {"model": model, "stream": True, "max_tokens": max_tokens or 4096, "messages": turns}
+        body = {"model": model, "stream": True, "max_tokens": max_tokens or 4096,
+                "messages": [{"role": m["role"], "content": _anthropic_content(m["content"])} for m in turns]}
         if system:
             body["system"] = system
         if temperature is not None:
@@ -138,7 +187,7 @@ async def stream_chat(cfg: dict, messages: list[dict], temperature: float | None
         url = f"{_gemini_root(base)}/v1beta/models/{model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
         body = {"contents": [{"role": "model" if m["role"] == "assistant" else "user",
-                              "parts": [{"text": m["content"]}]} for m in turns]}
+                              "parts": _gemini_parts(m["content"])} for m in turns]}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         gen = {}

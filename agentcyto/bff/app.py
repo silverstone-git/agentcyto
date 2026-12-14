@@ -33,6 +33,7 @@ import gw
 import handouts
 import websearch
 import admin_gate
+import attachments
 import pdf_admin
 import tty_gate
 from admin_gate import require_kb_admin
@@ -186,6 +187,7 @@ async def run_job(job_id: str) -> None:
             if m["role"] == "user":
                 m["content"] = f"{kb_ctx}\n\n---\nUser question:\n{m['content']}"
                 break
+    history = attachments.to_parts(job["session_id"], history)
     text_parts: list[str] = []
     usage: dict | None = None
     resolved: str | None = None
@@ -377,6 +379,7 @@ class ChatRequest(BaseModel):
     idempotency_key: str | None = None
     kb_docs: list[str] | None = None
     kb_skills: list[str] | None = None  # attach every document of these skills (KB top-level folders)
+    images: list[str] | None = Field(default=None, max_length=attachments.MAX_IMAGES)  # data: URLs
     reply_to: dict | None = None  # {"role": "user"|"assistant", "content": str}
     system_prompt: str | None = Field(default=None, max_length=8000)
     temperature: float | None = Field(default=None, ge=0, le=2)
@@ -460,6 +463,16 @@ async def get_session(session_id: str):
             "jobs": db.jobs_for_session(session_id)}
 
 
+@app.get("/api/sessions/{session_id}/images/{name}")
+async def session_image(session_id: str, name: str):
+    """An image attached to a message of this session (names are content hashes, so cache forever)."""
+    check_session(session_id)
+    path = attachments.path_of(session_id, name)
+    if not path:
+        raise HTTPException(404, "image not found")
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
 @app.patch("/api/sessions/{session_id}")
 async def rename_session(session_id: str, req: SessionRequest):
     check_session(session_id)
@@ -500,6 +513,7 @@ async def delete_session(session_id: str):
         raise HTTPException(404, "session not found")
     cleared = clear_gateway_sessions(session_id)
     db.delete_session(session_id)
+    attachments.remove_session(session_id)
     return {"status": "deleted", "cli_sessions_cleared": cleared}
 
 
@@ -537,6 +551,12 @@ async def chat(req: ChatRequest):
             return {"job_id": existing["id"], "session_id": session_id,
                     "model": existing["model"], "status": existing["status"]}
 
+    meta = None
+    if req.images:
+        try:
+            meta = {"images": attachments.save(session_id, req.images)}
+        except attachments.AttachmentError as exc:
+            raise HTTPException(400, str(exc))
     if not req.byok and (req.role == "agent" or "-agent" in alias):
         ensure_workspace(session_id)
     user_text = req.message
@@ -544,7 +564,7 @@ async def chat(req: ChatRequest):
         who = "the assistant's" if req.reply_to.get("role") == "assistant" else "my"
         quote = " ".join(req.reply_to["content"].split())[:600]
         user_text = f'[In reply to {who} earlier message: "{quote}"]\n\n{req.message}'
-    db.add_message(session_id, "user", user_text)
+    db.add_message(session_id, "user", user_text, meta=meta)
 
     job_id = uuid.uuid4().hex
     db.create_job(job_id, session_id, req.mode, req.role, alias, req.idempotency_key,

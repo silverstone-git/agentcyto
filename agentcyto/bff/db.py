@@ -361,7 +361,7 @@ class DB:
         """Canonical history sent upstream: system prompts are added by BFF."""
         with self.conn() as c:
             rows = c.execute(
-                "SELECT role, content FROM messages WHERE session_id=? AND archived=0 ORDER BY id",
+                "SELECT role, content, meta FROM messages WHERE session_id=? AND archived=0 ORDER BY id",
                 (session_id,),
             ).fetchall()
         out = []
@@ -371,7 +371,15 @@ class DB:
                     out.append({"role": "user", "content":
                                 "[Summary of the earlier conversation, for context only]\n" + r["content"]})
             else:
-                out.append({"role": r["role"], "content": r["content"]})
+                msg = {"role": r["role"], "content": r["content"]}
+                if r["role"] == "user" and r["meta"]:
+                    try:
+                        images = (json.loads(r["meta"]) or {}).get("images")
+                    except ValueError:
+                        images = None
+                    if images:
+                        msg["images"] = images  # attachments.to_parts turns these into image parts
+                out.append(msg)
         return out
 
     def archive_messages(self, session_id: str) -> int:
