@@ -149,8 +149,8 @@ upstream exposes it — NIM models do, CLI models do not), `delta` (answer text,
 ### Image attachments (2026-12-14)
 
 - Composer: the image button, paste or drop adds up to 4 images (`frontend/src/lib/images.ts`). Each is fitted
-  into ~220 KB as a data URL (JPEG ≤ 1568 px unless already small), because nginx keeps its default 1 MB body
-  limit. Raise `client_max_body_size` for `/agentcyto/` first if you want full-size images.
+  into ~1.15 MB as a data URL (JPEG ≤ 1568 px unless already small); nginx's `/agentcyto/` block has
+  `client_max_body_size 5m` (raised 2026-12-14), so 4 images plus text fit one request.
 - `POST /api/chat` takes `images: [data URLs]`. `bff/attachments.py` checks type by magic bytes and size (≤ 5 MB),
   stores them in `/state/uploads/<session>/<sha>.<ext>` and records `{"images": [{name, type}]}` in the user
   message's `meta`. `GET /api/sessions/{id}/images/{name}` serves them; deleting a session deletes them.

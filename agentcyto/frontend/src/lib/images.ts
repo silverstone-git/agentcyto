@@ -1,11 +1,11 @@
 /** Images attached to a chat message: read, shrink, send as data URLs (BFF: bff/attachments.py).
  *
- * nginx in front of the BFF keeps its default 1 MB request limit, so every image is fitted into
- * MAX_DATA_URL characters (4 x 220 KB plus the text stays under it). Small images are sent as they are
+ * nginx in front of the BFF allows 5 MB per request (client_max_body_size 5m, 2026-12-14), so every image is
+ * fitted into MAX_DATA_URL characters (4 x 1.15 MB plus the text stays under it). Small images are sent as they are
  * (diagrams stay crisp); bigger ones are re-encoded as JPEG at <= 1568 px (what Claude uses anyway).
  */
 export const MAX_IMAGES = 4
-const MAX_DATA_URL = 220_000
+const MAX_DATA_URL = 1_150_000
 const MAX_SIDE = 1568
 
 const readAsDataUrl = (f: Blob) => new Promise<string>((resolve, reject) => {
