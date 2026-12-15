@@ -1,1 +1,128 @@
-{}
+{
+ "math_sympy": {
+  "p50_ms": 903,
+  "max_ms": 1147,
+  "cpu_ms": 807,
+  "peak_rss_mb": 49,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "verify_integral": {
+  "p50_ms": 782,
+  "max_ms": 796,
+  "cpu_ms": 703,
+  "peak_rss_mb": 48,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "ode_ivp": {
+  "p50_ms": 1603,
+  "max_ms": 2404,
+  "cpu_ms": 1439,
+  "peak_rss_mb": 105,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "numerics": {
+  "p50_ms": 1590,
+  "max_ms": 1627,
+  "cpu_ms": 1426,
+  "peak_rss_mb": 106,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "units": {
+  "p50_ms": 1292,
+  "max_ms": 1311,
+  "cpu_ms": 1156,
+  "peak_rss_mb": 70,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "spice": {
+  "p50_ms": 384,
+  "max_ms": 401,
+  "cpu_ms": 331,
+  "peak_rss_mb": 34,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "chem_molecule": {
+  "p50_ms": 511,
+  "max_ms": 554,
+  "cpu_ms": 462,
+  "peak_rss_mb": 72,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "chem_balance": {
+  "p50_ms": 743,
+  "max_ms": 760,
+  "cpu_ms": 661,
+  "peak_rss_mb": 46,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "bio_seq": {
+  "p50_ms": 239,
+  "max_ms": 240,
+  "cpu_ms": 214,
+  "peak_rss_mb": 34,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "plot": {
+  "p50_ms": 1924,
+  "max_ms": 2019,
+  "cpu_ms": 1626,
+  "peak_rss_mb": 108,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "circuit_svg": {
+  "p50_ms": 1227,
+  "max_ms": 1233,
+  "cpu_ms": 1096,
+  "peak_rss_mb": 70,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "latex_check": {
+  "p50_ms": 570,
+  "max_ms": 603,
+  "cpu_ms": 509,
+  "peak_rss_mb": 59,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "typst_render": {
+  "p50_ms": 200,
+  "max_ms": 241,
+  "cpu_ms": 184,
+  "peak_rss_mb": 34,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ },
+ "python_exec": {
+  "p50_ms": 523,
+  "max_ms": 534,
+  "cpu_ms": 476,
+  "peak_rss_mb": 43,
+  "runs": 3,
+  "ok": true,
+  "date": "2026-12-15"
+ }
+}
