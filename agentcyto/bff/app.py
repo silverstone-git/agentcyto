@@ -348,6 +348,8 @@ app.include_router(pdf_admin.router)
 
 
 SERVICE_PATHS = {"/api/retrieve", "/api/kb/skills"}
+SERVICE_PREFIXES = ("/api/tools",)   # compute tools (REST + MCP), proxied to the tools container
+TOOLS_URL = os.environ.get("TOOLS_URL", "http://tools:8000")
 
 
 def _service_bearer_ok(request: Request) -> bool:
@@ -362,11 +364,53 @@ def _service_bearer_ok(request: Request) -> bool:
 async def auth_boundary(request: Request, call_next):
     if REQUIRE_AUTH_HEADER and request.url.path.startswith("/api/") \
             and request.url.path != "/api/health":
-        if request.url.path in SERVICE_PATHS and _service_bearer_ok(request):
+        if (request.url.path in SERVICE_PATHS or request.url.path.startswith(SERVICE_PREFIXES))                 and _service_bearer_ok(request):
             return await call_next(request)
         if not request.headers.get("x-auth-user"):
             return JSONResponse({"detail": "missing X-Auth-User"}, status_code=401)
     return await call_next(request)
+
+
+# --------------------------------------------------------------------------- compute tools
+# agentcyto/tools runs on an internal network with no internet; these routes are its only door. Callers:
+# outstagram jobs (bearer master key, via nginx /agentcyto/api/tools/), OpenCode as an MCP server
+# (/api/tools/mcp), and signed-in UI users (basic auth).
+
+async def _tools_proxy(method: str, path: str, body: bytes | None = None, timeout: float = 90) -> Response:
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.request(method, f"{TOOLS_URL}{path}", content=body,
+                                     headers={"content-type": "application/json"} if body is not None else None)
+    except httpx.HTTPError as e:
+        return JSONResponse({"ok": False, "error": f"tools service unavailable: {type(e).__name__}"}, status_code=503)
+    return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
+
+
+@app.get("/api/tools")
+async def tools_list():
+    return await _tools_proxy("GET", "/tools")
+
+
+@app.get("/api/tools/health")
+async def tools_health():
+    return await _tools_proxy("GET", "/health", timeout=10)
+
+
+@app.post("/api/tools/mcp")
+async def tools_mcp(request: Request):
+    return await _tools_proxy("POST", "/mcp", await request.body())
+
+
+@app.get("/api/tools/mcp")
+async def tools_mcp_get():
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@app.post("/api/tools/{name}")
+async def tools_call(name: str, request: Request):
+    if not re.fullmatch(r"[a-z_]{2,40}", name):
+        return JSONResponse({"ok": False, "error": "bad tool name"}, status_code=400)
+    return await _tools_proxy("POST", f"/tools/{name}", await request.body())
 
 
 class ChatRequest(BaseModel):

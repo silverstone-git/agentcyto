@@ -86,6 +86,7 @@ services:
       GATEWAY_SESSION_DB: /gateway-state/sessions.db
       REQUIRE_AUTH_HEADER: ${REQUIRE_AUTH_HEADER:-1}
       AGENCYTO_DAILY_BUDGET_USD: ${AGENCYTO_DAILY_BUDGET_USD:-}
+      TOOLS_URL: http://tools:8000
       KB_SOURCE_DIR: /kb-source
       KB_DEFAULT_SKILL: ${KB_DEFAULT_SKILL:-physics}
       OUTSIE_URL: ${OUTSIE_URL:-https://outsie.aryan.cfd}
@@ -104,6 +105,7 @@ services:
       # and every write needs an outsie admin session (bff/admin_gate.py). The host folder must be
       # writable by the container's APP_UID.
       - ../repo:/kb-source
+    networks: [default, toolsnet]
     ports:
       - "127.0.0.1:${BFF_PORT:-8890}:8000"
     depends_on:
@@ -135,6 +137,34 @@ services:
     mem_limit: ${PDFWORKER_MEM_LIMIT:-1g}
     restart: unless-stopped
 
+  # Compute tools (agentcyto/tools, REST + MCP). No internet (internal network only), read-only root, tmpfs /tmp,
+  # memory and pids caps; each call is a separate rlimited process. Reached only through the BFF (/api/tools/*).
+  tools:
+    build:
+      context: ../agentcyto
+      dockerfile: tools/Dockerfile
+      args:
+        APP_UID: ${APP_UID:-1001}
+    image: agentcyto-tools:local
+    networks: [toolsnet]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    environment:
+      TOOLS_MAX_PARALLEL: ${TOOLS_MAX_PARALLEL:-2}
+    mem_limit: ${TOOLS_MEM_LIMIT:-1536m}
+    pids_limit: 128
+    cpus: ${TOOLS_CPUS:-0.9}
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5).status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
   # On-demand tool container: logins, key checks, smoke tests.
   #   docker compose run --rm cli <command>
   cli:
@@ -150,3 +180,9 @@ services:
 
 volumes:
   gateway-state:
+
+networks:
+  default: {}
+  # tools <-> bff only; `internal` = no route to the internet
+  toolsnet:
+    internal: true
