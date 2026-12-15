@@ -15,6 +15,7 @@ NVIDIA_API_KEY
 LITELLM_MASTER_KEY
 AUTHKEY
 META_API_KEY
+OPENROUTER_API_KEY
 ```
 
 Comments in the file note the NVIDIA key expires 20 May 2027.
@@ -28,6 +29,7 @@ Comments in the file note the NVIDIA key expires 20 May 2027.
 | `GEMINI_API_KEY` | root `GEMINI_API_KEY` | primary Gemini quota |
 | `GEMINI_API_KEY_ALT` | root `GEMINI_API_KEY_alt` | second Gemini deployment/quota |
 | `META_API_KEY` | root `META_API_KEY` | `meta/muse-spark-1.3` and contributor API model |
+| `OPENROUTER_API_KEY` | root `OPENROUTER_API_KEY` | `ember`, `openrouter-free` (added 2026-12-15) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | Claude auth is provided by the mounted `~/.claude/.credentials.json` instead |
 
 ### 5.2a `cli-gateway/secrets/bff.env` (generated, chmod 600, optional)

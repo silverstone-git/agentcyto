@@ -38,6 +38,9 @@ NO_THINK_EFFORTS = {"none", "minimal", "low"}
 # Backends (litellm model strings) that think before answering, and how to turn it off.
 NVIDIA_THINKERS = ("nemotron-3.5-super", "nemotron-3-ultra", "nemotron-3.5-lightning")
 GEMINI_THINKERS = ("gemini/gemini-flash-latest", "gemini/gemini-pro")   # flash-lite: no visible thinking
+# OpenRouter models whose reasoning can't be disabled (reasoning off / effort "none" -> HTTP 400 "Reasoning is
+# mandatory"); "minimal" works (~50 reasoning tokens). Measured 2026-12-15.
+MANDATORY_THINKERS = ("openrouter/meta/muse-ember",)
 
 
 def _backend(kwargs: dict) -> str:
@@ -50,6 +53,8 @@ def _thinker(model: str) -> str | None:
         return "nvidia"
     if model.startswith(GEMINI_THINKERS):
         return "gemini"
+    if model.startswith(MANDATORY_THINKERS):
+        return "mandatory"
     return None
 
 
@@ -142,7 +147,16 @@ class Guard(CustomGuardrail):
             if kind is None:
                 return None
             notes = []
-            if _thinking_off(kwargs):
+            if kind == "mandatory":
+                # can't turn thinking off: ask for the least, and always leave room for it
+                if _thinking_off(kwargs):
+                    kwargs.pop("chat_template_kwargs", None)
+                    kwargs["reasoning_effort"] = "minimal"
+                    notes.append("effort_minimal")
+                if kwargs.get("max_tokens"):
+                    kwargs["max_tokens"] = int(kwargs["max_tokens"]) + REASONING_HEADROOM
+                    notes.append(f"headroom+{REASONING_HEADROOM}")
+            elif _thinking_off(kwargs):
                 if kind == "nvidia":
                     ctk = dict(kwargs.get("chat_template_kwargs") or {})
                     if ctk.get("enable_thinking") is not False:

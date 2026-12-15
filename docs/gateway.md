@@ -12,14 +12,29 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `claude-cli` → `nemotron-ultra` → `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `agy-cli` |
-| `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
+| `heavy` | `cli/claude@opus` | `claude-cli` → `ember` → `nemotron-ultra` → `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `agy-cli` |
+| `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 | `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-bolt` → `claude-cli` |
-| `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
+| `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 
 **2026-12-09: `gemini-flash` is last in every chain** (before `agy-cli` in `heavy`, which fails slowly). It is
 Google's free tier, 20 requests/day per key, so it is out of quota most of the day; every request that reached
 it cost a 429 round trip. Its own chain is now `gemini-flash-lite` → `nemotron-super-fast`. See §9.
+
+**2026-12-15: `ember` (Meta Muse Ember 1.1 via OpenRouter, free) joins the quality chains.** User ranking:
+below `gemini-flash`, above `gemini-flash-lite` and every Nemotron. It leads the fallbacks of `heavy`,
+`heavy-tool`, `light-tool`, `claude-cli`, the CLI chat aliases and `gemini-flash` (whose own chain is now
+`ember` → `gemini-flash-lite` → `nemotron-super-fast`). It is deliberately **not** in `light`, `*-fast`,
+`nemotron-bolt` or `gemini-flash-lite`:
+- the key is OpenRouter **free tier: 50 free-model requests/day for the whole key** (1000/day once the account
+  has bought $10 of credits). Retrieval planner/reranker calls would use that up within an hour.
+- Ember's reasoning is **mandatory**: reasoning off or `reasoning_effort: "none"` → HTTP 400 "Reasoning is
+  mandatory". `minimal` works (~50 reasoning tokens, ~2 s); default effort ~300 tokens. `guard.py` maps
+  none|minimal|low to `minimal` and always adds reasoning headroom to `max_tokens`.
+- `openrouter-free` = `openrouter/free`: OpenRouter picks a random free model that supports what the request needs
+  (tools, JSON, vision); a probe got `liquid/lfm-3-1.7b`. It shares the 50/day quota, so it is only Ember's
+  first fallback (useful when Meta's endpoint is down, not when the quota is gone): `ember` → `openrouter-free`
+  → `gemini-flash-lite` → `nemotron-super`. Quota status: `scripts/check.sh` (reads `/api/v1/key`, no model call).
 
 **Chain policy (re-ordered 2026-12-02 from `scripts/smoke.sh --no-fallback`):** models that answer go first;
 quota-limited ones go last (Gemini free tier is per day: 20 req/day for flash, 500 for flash-lite, both keys;
@@ -43,6 +58,8 @@ Fallbacks fire on errors mapped to 401/429/5xx by the provider or by `cli_provid
 | `nemotron-lightning-fast` | lightning, thinking off → `nemotron-bolt` → `gemini-flash-lite` |
 | `gemini-flash` | `gemini/gemini-flash-latest` (two deployments: primary + alt key) |
 | `gemini-flash-lite` | `gemini/gemini-flash-lite-latest` (two deployments: primary + alt key) |
+| `ember` | `openrouter/meta/muse-ember-1.1:free` (`OPENROUTER_API_KEY`; mandatory reasoning, 50 free req/day per key) |
+| `openrouter-free` | `openrouter/openrouter/free` (random free model; same quota) |
 | `muse-spark` | `meta/muse-spark-1.3` |
 | `muse-spark-cheap` | `meta/muse-spark-1.3-contributor` (prompts may be used for training — user approved) |
 

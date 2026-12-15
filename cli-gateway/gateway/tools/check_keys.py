@@ -43,7 +43,7 @@ def show(label, status, have=None, want=()):
 
 print("secrets (length only):")
 for name in ["LITELLM_MASTER_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NVIDIA_NIM_API_KEY", "GEMINI_API_KEY",
-             "GEMINI_API_KEY_ALT", "META_API_KEY"]:
+             "GEMINI_API_KEY_ALT", "META_API_KEY", "OPENROUTER_API_KEY"]:
     v = os.environ.get(name, "")
     print(f"  {name:<24} {'set, ' + str(len(v)) + ' chars' if v else 'EMPTY'}")
 
@@ -67,3 +67,10 @@ k = os.environ.get("META_API_KEY")
 if k:
     st, models = call("https://api.meta.ai/v1/models", {"Authorization": f"Bearer {k}"})
     show("meta", st, ids(models) if st == 200 else None, WANT["meta"])
+
+k = os.environ.get("OPENROUTER_API_KEY")
+if k:  # /key: free tier, 50 free-model requests/day (1000 with >= $10 credits); no model call, no quota used
+    st, info = call("https://openrouter.ai/api/v1/key", {"Authorization": f"Bearer {k}"})
+    d = (info or {}).get("data") or {}
+    fr = d.get("free_model_daily_requests") or {}
+    print(f"  openrouter   HTTP {st}  free_tier={d.get('is_free_tier')}  free requests today {fr.get('used')}/{fr.get('limit')}")

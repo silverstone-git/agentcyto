@@ -274,6 +274,19 @@ docker exec cli-gateway-bff-1 sh -c 'touch /kb-source/.w && rm /kb-source/.w && 
 4. Run `check.sh` and `smoke.sh`.
 5. For `AUTHKEY`, regenerate htpasswd with `bash agentcyto/scripts/deploy.sh`.
 
+**`LITELLM_MASTER_KEY` (the gateway key) has consumers outside this box** (last rotated 2026-12-15). Change all
+of them in one go, never printing the value (pipe it from the user's local `env.litellm.txt`, line
+`LITELLM_API_KEY=`, over ssh / stdin):
+- box: root `./.env` and `cli-gateway/secrets/gateway.env` → `docker compose --project-directory cli-gateway up -d
+  --force-recreate gateway bff` (both read gateway.env; a plain `restart` keeps the old env; the bff uses it as the
+  `/api/retrieve` bearer). Check §6 for running jobs first.
+- GCP project `top-athlete-472606-v4`: Secret Manager `litellm-master-key` (new version) → read by Cloud Run
+  services `outsie`, `outsie-staging` (deploy a new revision so they pick it up) and jobs `forge-gen*`,
+  `pyq-extract*`, `translate*` (read it on each execution).
+- GitHub `silverstone-git/outstagram` (outstagram-server) Actions secret `LITELLM_MASTER_KEY` (forge workflows).
+- user's PC: `outstagram-workspace/env.litellm.txt` (KEY=VALUE: `LITELLM_API_KEY`, `OPENROUTER_API_KEY`),
+  `outstagram-workspace/gateway.env`, `outstagram-workspace/agentcyto/.env`.
+
 ### 13.6 Change a mode mapping or budget without a rebuild
 
 1. Edit `agentcyto/bff/modes.yaml` (mode → chat/agent alias, `allow_paid`, `daily_budget_usd`, price estimates).

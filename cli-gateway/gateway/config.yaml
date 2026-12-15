@@ -106,6 +106,20 @@ model_list:
       model: meta/muse-spark-1.3-contributor
       api_key: os.environ/META_API_KEY
 
+  # ---------- OpenRouter (free tier: 50 free-model requests/day for the whole key, shared by both aliases;
+  # $10 of credits lifts it to 1000/day). Ember 1.1 always reasons (disabling = HTTP 400); guard.py maps
+  # effort none|minimal|low to "minimal" (~50 reasoning tokens) and adds headroom. Quality: below gemini-flash,
+  # above gemini-flash-lite and the Nemotrons (user, 2026-12-15). openrouter/free picks a random free model
+  # that fits the request (tools/JSON/vision), often a tiny one: last-resort only.
+  - model_name: ember
+    litellm_params:
+      model: openrouter/meta/muse-ember-1.1:free
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: openrouter-free
+    litellm_params:
+      model: openrouter/openrouter/free
+      api_key: os.environ/OPENROUTER_API_KEY
+
 litellm_settings:
   drop_params: true          # silently drop params a provider doesn't support
   request_timeout: 900       # CLI agent turns can take minutes
@@ -133,29 +147,35 @@ router_settings:
     # 2026-12-09: gemini-flash (= gemini-3.8-flash) is on Google's FREE tier: 20 requests/day per key (2 keys).
     # It is out of quota most of the day, so it sits at the end of every chain (agy-cli stays last in heavy: it
     # fails slowly). Utility chains fall back to the thinking-off aliases. Measurements: docs/gateway.md.
-    - {"heavy": ["claude-cli", "nemotron-ultra", "nemotron-super", "nemotron-lightning", "gemini-flash", "agy-cli"]}
-    - {"heavy-tool": ["nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
+    - {"heavy": ["claude-cli", "ember", "nemotron-ultra", "nemotron-super", "nemotron-lightning", "gemini-flash", "agy-cli"]}
+    - {"heavy-tool": ["ember", "nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     - {"light": ["gemini-flash-lite", "nemotron-bolt", "claude-cli"]}
-    - {"light-tool": ["nemotron-super", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
+    - {"light-tool": ["ember", "nemotron-super", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # Concrete chat aliases.
-    - {"claude-cli": ["nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
-    - {"claude-cli-opus": ["claude-cli", "nemotron-ultra", "nemotron-super"]}
-    - {"agy-cli": ["claude-cli", "nemotron-super", "gemini-flash"]}
-    - {"muse-cli": ["claude-cli", "nemotron-super", "gemini-flash"]}
-    - {"muse-cli-wonder": ["claude-cli", "nemotron-super"]}
-    - {"muse-cli-ember": ["claude-cli", "nemotron-super"]}
-    - {"nemotron-ultra": ["nemotron-super", "claude-cli", "gemini-flash"]}
-    - {"nemotron-super": ["nemotron-ultra", "nemotron-lightning", "gemini-flash"]}
+    - {"claude-cli": ["ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
+    - {"claude-cli-opus": ["claude-cli", "ember", "nemotron-ultra", "nemotron-super"]}
+    - {"agy-cli": ["claude-cli", "ember", "nemotron-super", "gemini-flash"]}
+    - {"muse-cli": ["claude-cli", "ember", "nemotron-super", "gemini-flash"]}
+    - {"muse-cli-wonder": ["claude-cli", "ember", "nemotron-super"]}
+    - {"muse-cli-ember": ["ember", "claude-cli", "nemotron-super"]}
+    - {"nemotron-ultra": ["nemotron-super", "ember", "claude-cli", "gemini-flash"]}
+    - {"nemotron-super": ["nemotron-ultra", "ember", "nemotron-lightning", "gemini-flash"]}
     - {"nemotron-super-fast": ["nemotron-ultra-fast", "gemini-flash-lite", "nemotron-bolt"]}
     - {"nemotron-ultra-fast": ["nemotron-super-fast", "gemini-flash-lite"]}
     - {"nemotron-lightning-fast": ["nemotron-bolt", "gemini-flash-lite"]}
     - {"nemotron-bolt": ["gemini-flash-lite", "nemotron-super-fast"]}
     - {"nemotron-lightning": ["nemotron-bolt", "gemini-flash-lite"]}
     # gemini-flash out of quota -> its own family first (fast, no reasoning trap), then a thinking-off Nemotron.
-    - {"gemini-flash": ["gemini-flash-lite", "nemotron-super-fast"]}
+    - {"gemini-flash": ["ember", "gemini-flash-lite", "nemotron-super-fast"]}
     - {"gemini-flash-lite": ["nemotron-bolt", "nemotron-super-fast"]}
-    - {"muse-spark": ["claude-cli-opus", "nemotron-ultra", "nemotron-super"]}
+    - {"muse-spark": ["claude-cli-opus", "ember", "nemotron-ultra", "nemotron-super"]}
     - {"muse-spark-cheap": ["nemotron-super", "claude-cli"]}
+    # 2026-12-15 Ember 1.1 (OpenRouter free): ranked just below gemini-flash, above flash-lite and Nemotron, so it
+    # leads the quality chains above. It is NOT in the fast/utility chains (light, *-fast, bolt, flash-lite): it
+    # can't stop reasoning and the key's 50 free requests/day would be gone in an hour of retrieval calls.
+    # openrouter-free shares that quota, so it only helps when Meta's endpoint itself is down.
+    - {"ember": ["openrouter-free", "gemini-flash-lite", "nemotron-super"]}
+    - {"openrouter-free": ["gemini-flash-lite", "nemotron-super-fast"]}
     # Agent models intentionally have NO fallback: never hand a half-finished
     # edit to a different model. They are explicit choices in the UI.
 
