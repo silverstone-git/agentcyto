@@ -5,7 +5,8 @@ likely student questions. Retrieval matches questions against this index and pul
 passages into the fused ranking (+5 points hit@1, +9 hit@3 on the 142-question textbook eval).
 
   # generate for documents that have no enrichment yet (resumable; run inside the bff container or locally)
-  python agentcyto/scripts/kb_enrich.py run [--docs id,id | --skills physics] [--model gemini-flash-lite] [--conc 3]
+  python agentcyto/scripts/kb_enrich.py run [--docs id,id | --skills physics] [--model gemini-flash-lite] [--conc 3] [--dry]
+  # NCERT books (doc id contains 'ncert') get a school-student prompt; the rest a GATE/NET one
   # import rows produced elsewhere (same schema, or retrieval_lab's enrich.db `sec` table)
   python agentcyto/scripts/kb_enrich.py import path/to/enrich.db [--map old_doc_id=new_doc_id ...]
   python agentcyto/scripts/kb_enrich.py status
@@ -24,7 +25,7 @@ sys.path[:0] = [str(HERE / "bff"), str(HERE)]       # db.py lives in bff/ (repo)
 
 from db import DB  # noqa: E402
 
-PROMPT = """You index a textbook section for a search engine used by students (GATE / CSIR NET / TIFR / JEST).
+PROMPT = """You index a textbook section for a search engine used by {audience}.
 Read the section and return JSON:
 {{"summary": "2 sentences: what this section establishes",
  "keywords": ["12-20 search terms: technical terms, standard names of laws/equations/effects, common synonyms and
@@ -36,6 +37,14 @@ Read the section and return JSON:
 Section: {crumb}
 Text:
 {text}"""
+
+AUDIENCE_PG = "students (GATE / CSIR NET / TIFR / JEST)"
+AUDIENCE_SCHOOL = "school students (CBSE boards, JEE, NEET, CUET); keywords should include the words a Class 6-12 student would type"
+
+
+def audience(doc_id: str) -> str:
+    return AUDIENCE_SCHOOL if "ncert" in doc_id else AUDIENCE_PG
+
 
 HEADS = ("chapter", "section", "subsection", "subsubsection")
 LEVEL = {"chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4}
@@ -95,16 +104,18 @@ def chat(prompt: str, model: str) -> dict | None:
     return None
 
 
-def run(db: DB, docs: list[str], model: str, conc: int) -> None:
+def run(db: DB, docs: list[str], model: str, conc: int, dry: bool = False) -> None:
     with db.conn() as c:
         done = {r[0] for r in c.execute("SELECT s.id FROM kb_section_enrich s JOIN kb_nodes n "
                                         "ON n.id=s.id AND n.ordinal=s.ordinal")}
     todo = [u for d in docs for u in units(db, d) if u["id"] not in done]
     print(len(todo), "sections to enrich", flush=True)
+    if dry:
+        return
     lock, n, failed = threading.Lock(), [0], [0]
 
     def one(u):
-        out = chat(PROMPT.format(crumb=u["crumb"], text=u["text"]), model)
+        out = chat(PROMPT.format(audience=audience(u["document_id"]), crumb=u["crumb"], text=u["text"]), model)
         with lock:
             if not out:
                 failed[0] += 1
@@ -155,6 +166,7 @@ def main():
     ap.add_argument("--skills", default="")
     ap.add_argument("--model", default="gemini-flash-lite")
     ap.add_argument("--conc", type=int, default=3)
+    ap.add_argument("--dry", action="store_true", help="run: only count the sections to enrich")
     ap.add_argument("--map", action="append", default=[], help="import: old_doc_id=new_doc_id (repeatable)")
     a = ap.parse_args()
     db = DB(os.environ["AGENCYTO_DB"])
@@ -167,7 +179,7 @@ def main():
     else:
         docs = [x for x in a.docs.split(",") if x] or (
             db.kb_doc_ids_for_skills(a.skills.split(",")) if a.skills else [d["id"] for d in db.kb_list_documents()])
-        run(db, docs, a.model, a.conc)
+        run(db, docs, a.model, a.conc, a.dry)
 
 
 if __name__ == "__main__":
