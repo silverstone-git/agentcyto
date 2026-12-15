@@ -61,6 +61,11 @@ must never be forgotten, the current status and the repository map; everything e
   KB retrieval → heavy select/write → PDF via print view or Markdown). Details: `docs/knowledge-base.md` §9.9,
   `docs/bff-and-frontend.md` (Exam handouts API). After deploying, load enrichment: `scripts/kb_enrich.py import|run`.
 - **Knowledge Base (KB)**: SQLite-only (`kb_*` tables + FTS5) compiled from `repo/<skill>/` (one folder per subject: physics, history, ...) by `kb.py`; see `docs/knowledge-base.md` §9.0. Current verified totals: 13 documents, 103,039 nodes, 27,375 equations, 1,452 symbols (an earlier parser bug had dropped one-line `$$…$$` equations; fixed 2026-11-22 — see `docs/knowledge-base.md` §9.7). Attached KB docs are searched per chat turn (FTS5/bm25) and injected into the prompt; admin editing lives on a separate page gated by outsie Google sign-in (`bff/admin_gate.py`).
+- **CLI-first chains + OpenCode/Codex providers** (2026-12-15): `cli/opencode[-agent]@opencode-go/<model>` and
+  `cli/codex[-agent]@<model>` use the box user's own OpenCode Go / ChatGPT logins (bind-mounted); `heavy` = Opus →
+  agy Hydrogen → OpenCode Go → Codex Luna → API tail; `light` keeps API models first. `docs/gateway.md` §7.
+- **Compute tools** (2026-12-15): `tools` container (no internet, rlimited per call), BFF `/api/tools/*` + MCP at
+  `/api/tools/mcp`. `docs/tools.md`.
 - Git repository initialised with a baseline commit; no secret files tracked.
 
 **Not yet built (Phase 6 + open drills):**
@@ -177,6 +182,7 @@ docs so older references still resolve):
 | `docs/bff-and-frontend.md` | BFF API/SSE events, React frontend structure, behaviour notes, build & deploy |
 | `docs/operations.md` | §10 runbooks, §11 verification, §13 change procedures, §15 troubleshooting |
 | `docs/reference.md` | §17 env key names, endpoints, critical paths, health one-liner |
+| `docs/tools.md` | compute tools service (SymPy/SciPy/ngspice/RDKit/Biopython/KaTeX/Typst/sandboxed Python): REST + MCP, sandbox, costs |
 
 Other documents: `MASTER_PLAN.md` (roadmap), `TODO.md` (live checklist), `cli-gateway/README.md` (upstream overview).
 

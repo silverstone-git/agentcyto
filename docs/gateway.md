@@ -12,7 +12,7 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-deepseek-v4-pro` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
+| `heavy` | `cli/claude@opus` | `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 | `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-ultra-fast` → `opencode-muse-ember-1.1` → `agy-gemini-4-hydrogen-low` → `opencode-mimo-v2.6-pro` → `opencode-deepseek-v4.1-flash` → `opencode-minimax-m4` → `opencode-glm-5.4` → `opencode-mimo-v2.6-flash` → `codex-gpt-6-luna` → `codex-gpt-5.6-luna` → `nemotron-bolt` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
@@ -90,7 +90,7 @@ The old `nemotron-3-super-120b-a12b` ID no longer exists in the NVIDIA catalog; 
 | `muse-agent-contributor` | `cli/muse-agent@muse-spark-1.3-contributor` | contributor-tier agent |
 | `agy-gemini-4-hydrogen-{xhigh,high,medium,low}` | `cli/agy@gemini-4-hydrogen-<tier>` | chat, sandboxed; medium ~3 s for a one-word reply |
 | `opencode-<model>` | `cli/opencode@opencode-go/<model>` | chat, every OpenCode tool off (`OPENCODE_CONFIG_CONTENT={"tools":{"*":false}}`), `--standalone --archived`; ~6-9 s per call |
-| `opencode-agent`, `opencode-agent-deepseek` | `cli/opencode-agent@opencode-go/{kimi-k3.1-pro,deepseek-v4-pro}` | tools on, `--auto`, per-conversation workspace |
+| `opencode-agent`, `opencode-agent-qwen` | `cli/opencode-agent@opencode-go/{kimi-k3.1-pro,qwen4-max}` | tools on, `--auto`, per-conversation workspace |
 | `codex-gpt-6-luna`, `codex-gpt-5.6-luna` | `cli/codex@<model>` | chat, `--sandbox read-only --ephemeral` in the scratch dir (ChatGPT login, free tier) |
 | `codex-agent` | `cli/codex-agent@gpt-6-luna` | tools on, sandbox bypassed (the container is the sandbox), resumable |
 

@@ -56,6 +56,7 @@ model_list:
 
   # OpenCode CLI on the box user's OpenCode Go subscription (opencode-go/*), chat = every OpenCode tool off.
   # ~6-9 s per call on the 1-vCPU box (process start), so they lead heavy but sit behind the API models in light.
+  # deepseek-v4-pro is refused ("hosted outside Europe/US" account setting); user dropped it 2026-12-15.
   # Not yet on OpenCode (2026-12-15): gemini-4-neon, gemini-4-hydrogen. Add them here and to heavy once
   # `opencode models` lists them (a missing model costs a ~5 s "Model unavailable" failure per call).
   - model_name: opencode-gemini-4-argon
@@ -68,8 +69,6 @@ model_list:
     litellm_params: {model: cli/opencode@opencode-go/kimi-k3.1-pro, num_retries: 0}
   - model_name: opencode-step-5
     litellm_params: {model: cli/opencode@opencode-go/step-5, num_retries: 0}
-  - model_name: opencode-deepseek-v4-pro
-    litellm_params: {model: cli/opencode@opencode-go/deepseek-v4-pro, num_retries: 0}
   - model_name: opencode-claude-haiku-5.5
     litellm_params: {model: cli/opencode@opencode-go/claude-haiku-5-5, num_retries: 0}
   - model_name: opencode-muse-ember-1.1
@@ -85,8 +84,8 @@ model_list:
   # Agent variants (OpenCode tools on, --auto) in the per-conversation workspace. No fallbacks.
   - model_name: opencode-agent
     litellm_params: {model: cli/opencode-agent@opencode-go/kimi-k3.1-pro, num_retries: 0}
-  - model_name: opencode-agent-deepseek
-    litellm_params: {model: cli/opencode-agent@opencode-go/deepseek-v4-pro, num_retries: 0}
+  - model_name: opencode-agent-qwen
+    litellm_params: {model: cli/opencode-agent@opencode-go/qwen4-max, num_retries: 0}
 
   # Codex CLI on the box's ChatGPT login (free tier; Luna runs here, not on OpenCode Go quota). Chat = read-only
   # sandbox in an empty dir, --ephemeral. Agent = sandbox bypassed inside the container.
@@ -204,7 +203,7 @@ router_settings:
     # 2026-12-15 (user's draft): CLI models first. heavy = Claude Opus, then agy Hydrogen (stands in for the draft's
     # OpenCode neon/hydrogen until OpenCode Go lists them), the OpenCode Go chain, Codex Luna, then the API tail.
     # claude-cli (sonnet) is left out: it shares Opus's 5-hour subscription window, so it fails when Opus does.
-    - {"heavy": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-deepseek-v4-pro", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
+    - {"heavy": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
     - {"heavy-tool": ["ember", "nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # light (user, 2026-12-15): API models first (fast, ~2-3 s), CLI models as fallbacks in the draft's order.
     # gemini-flash is left out: its 20/day/key free tier is what the forge PYQ jobs run on.
@@ -221,9 +220,8 @@ router_settings:
     - {"opencode-gemini-4-argon": ["opencode-qwen4-max", "agy-gemini-4-hydrogen-high", "ember", "nemotron-ultra"]}
     - {"opencode-qwen4-max": ["opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "nemotron-ultra"]}
     - {"opencode-deepseek-v4.1-flash": ["opencode-mimo-v2.6-pro", "codex-gpt-6-luna", "nemotron-super"]}
-    - {"opencode-kimi-k3.1-pro": ["opencode-deepseek-v4-pro", "opencode-qwen4-max", "nemotron-ultra"]}
-    - {"opencode-step-5": ["opencode-deepseek-v4-pro", "nemotron-ultra"]}
-    - {"opencode-deepseek-v4-pro": ["opencode-kimi-k3.1-pro", "nemotron-ultra"]}
+    - {"opencode-kimi-k3.1-pro": ["opencode-step-5", "opencode-qwen4-max", "nemotron-ultra"]}
+    - {"opencode-step-5": ["opencode-kimi-k3.1-pro", "nemotron-ultra"]}
     - {"opencode-claude-haiku-5.5": ["opencode-deepseek-v4.1-flash", "nemotron-super"]}
     - {"opencode-muse-ember-1.1": ["ember", "opencode-deepseek-v4.1-flash", "nemotron-super"]}
     - {"opencode-mimo-v2.6-pro": ["opencode-deepseek-v4.1-flash", "nemotron-super"]}
