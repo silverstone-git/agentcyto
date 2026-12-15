@@ -66,7 +66,12 @@ python3 scripts/tools_bench.py --limits > /tmp/bench.json      # report on stder
   "mcp": { "agentcyto-tools": { "type": "remote", "url": "https://t.aryan.cfd/agentcyto/api/tools/mcp",
            "headers": { "Authorization": "Bearer {file:~/opencode.key}" } } }
   ```
-- **Outstagram / forge jobs**: `POST https://t.aryan.cfd/agentcyto/api/tools/<name>` with the gateway key.
+  Verified 2026-12-15: `opencode mcp list` shows it connected; OpenCode v2 reaches MCP tools through its
+  `execute` tool (they show as `agentcyto-tools.<name>`), so a model may not list them by name but can call them.
+- **Outstagram** (`outstagram-server/lib/compute_tools.py`): `POST https://t.aryan.cfd/agentcyto/api/tools/<name>`
+  with the gateway key. Used by `scripts/pyq_explain.py` (Claude CLI via `--mcp-config`; gateway models via a text
+  tool-call loop: the model replies `{"tool": ..., "arguments": {...}}`) and by the in-app tutor
+  (`exam_ai.stream_reply`: T1 tools only, <= 3 calls per reply, `AI_TUTOR_TOOLS=0` turns it off).
 - **Delegating a hard subtask** from OpenCode: pick `gateway/claude-cli-opus` or `gateway/codex-gpt-6-luna`
   (`docs/gateway.md` §7.3).
 
