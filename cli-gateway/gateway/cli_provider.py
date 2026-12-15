@@ -430,8 +430,14 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
     argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
     try:
         env = None
-        if spec.tool == "opencode" and not spec.agent:
-            env = {**os.environ, "OPENCODE_CONFIG_CONTENT": OPENCODE_CHAT_CONFIG}
+        if spec.tool == "opencode":
+            # ~/.config, ~/.cache, ~/.local are root-owned in the container (parents of other CLIs' mounts), so
+            # OpenCode's own config/cache/state go to the state volume. Data (auth + sessions) stays the mounted
+            # host dir ~/.local/share/opencode.
+            env = {**os.environ, **{f"XDG_{k}_HOME": os.path.join(STATE_DIR, f"opencode-{k.lower()}")
+                                    for k in ("CONFIG", "CACHE", "STATE")}}
+            if not spec.agent:
+                env["OPENCODE_CONFIG_CONTENT"] = OPENCODE_CHAT_CONFIG
         async with _semaphore(spec.tool):
             try:
                 proc = await asyncio.create_subprocess_exec(
