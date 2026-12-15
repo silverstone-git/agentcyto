@@ -12,10 +12,19 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `claude-cli` → `ember` → `nemotron-ultra` → `nemotron-super` → `nemotron-lightning` → `gemini-flash` → `agy-cli` |
+| `heavy` | `cli/claude@opus` | `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-deepseek-v4-pro` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
-| `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-bolt` → `claude-cli` |
+| `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-ultra-fast` → `opencode-muse-ember-1.1` → `agy-gemini-4-hydrogen-low` → `opencode-mimo-v2.6-pro` → `opencode-deepseek-v4.1-flash` → `opencode-minimax-m4` → `opencode-glm-5.4` → `opencode-mimo-v2.6-flash` → `codex-gpt-6-luna` → `codex-gpt-5.6-luna` → `nemotron-bolt` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
+
+**2026-12-15: CLI models first (user's draft, `AGENTCYTO_HTGR_HANDOUT.md` in the workspace).** `heavy` runs Claude
+Opus, then the CLI chain: agy Gemini 4 Hydrogen (stands in for OpenCode's `gemini-4-neon`/`gemini-4-hydrogen`,
+which OpenCode Go doesn't list yet: add them in front once `opencode models` shows them), the OpenCode Go
+models, Codex Luna, then the API tail. `claude-cli` (sonnet) left `heavy`: it shares Opus's 5-hour window.
+`light` keeps **API models first** (user decision: every OpenCode call costs ~6-9 s of process start on the
+1-vCPU box, Codex ~6 s, vs 1-3 s for the APIs), CLIs follow in the draft's order. `gemini-flash` is not in
+`light` (its 20/day/key is what the forge PYQ jobs use). agy no longer offers gemini-flash / flash-lite, only
+`gemini-4-hydrogen-{low,medium,high,xhigh}`.
 
 **2026-12-09: `gemini-flash` is last in every chain** (before `agy-cli` in `heavy`, which fails slowly). It is
 Google's free tier, 20 requests/day per key, so it is out of quota most of the day; every request that reached
@@ -79,6 +88,17 @@ The old `nemotron-3-super-120b-a12b` ID no longer exists in the NVIDIA catalog; 
 | `muse-cli-ember` | `cli/muse@muse-ember-1.0` | chat, Muse Ember |
 | `muse-agent` | `cli/muse-agent` | tools on, `--yolo`, per-conversation workspace |
 | `muse-agent-contributor` | `cli/muse-agent@muse-spark-1.3-contributor` | contributor-tier agent |
+| `agy-gemini-4-hydrogen-{xhigh,high,medium,low}` | `cli/agy@gemini-4-hydrogen-<tier>` | chat, sandboxed; medium ~3 s for a one-word reply |
+| `opencode-<model>` | `cli/opencode@opencode-go/<model>` | chat, every OpenCode tool off (`OPENCODE_CONFIG_CONTENT={"tools":{"*":false}}`), `--standalone --archived`; ~6-9 s per call |
+| `opencode-agent`, `opencode-agent-deepseek` | `cli/opencode-agent@opencode-go/{kimi-k3.1-pro,deepseek-v4-pro}` | tools on, `--auto`, per-conversation workspace |
+| `codex-gpt-6-luna`, `codex-gpt-5.6-luna` | `cli/codex@<model>` | chat, `--sandbox read-only --ephemeral` in the scratch dir (ChatGPT login, free tier) |
+| `codex-agent` | `cli/codex-agent@gpt-6-luna` | tools on, sandbox bypassed (the container is the sandbox), resumable |
+
+OpenCode and Codex are the **box user's own installs and logins**, bind-mounted (compose: `~/.opencode/bin`,
+`~/.local/share/opencode`, `~/.codex`, and Codex's current release `bin/`). `CLI_HOST_HOME` (cli-gateway `.env`)
+pins the host home when compose runs under sudo. After a Codex upgrade on the host, restart the gateway (the
+release dir is resolved at start). Pools: `OPENCODE_MAX_PARALLEL` (3), `CODEX_MAX_PARALLEL` (2), separate from
+`CLI_MAX_PARALLEL` (claude/agy/muse).
 
 **Agent variants intentionally have no fallback entry.** If one fails, the job should be `blocked` and the caller must decide; never silently continue in another agent.
 

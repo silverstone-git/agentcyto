@@ -11,6 +11,10 @@ Model strings (litellm_params.model in config.yaml):
     cli/agy-agent@<slug> Antigravity with its tools in /workspace/<conversation>
     cli/muse             Muse Code headless (--preset empty, JSONL events)
     cli/muse-agent       Muse Code with tools in /workspace/<conversation>
+    cli/opencode@<provider/model[#variant]>   OpenCode (`opencode run --standalone`), all tools off
+    cli/opencode-agent@<provider/model>        OpenCode with its tools (--auto) in /workspace/<conversation>
+    cli/codex@<model>    Codex CLI (`codex exec`, ChatGPT login), read-only sandbox in an empty dir, ephemeral
+    cli/codex-agent@<model>  Codex with its tools (sandbox bypassed: the container is the sandbox)
 
 Conversations
 -------------
@@ -52,6 +56,14 @@ SYSTEM_MODE = os.environ.get("CLI_SYSTEM_PROMPT", "drop").lower()  # drop | appe
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 AGY_BIN = os.environ.get("AGY_BIN", "agy")
 MUSE_BIN = os.environ.get("MUSE_BIN", "muse")
+OPENCODE_BIN = os.environ.get("OPENCODE_BIN", "opencode")
+CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
+# OpenCode/Codex are thin network clients (no local model), so they get their own, larger pools; each process
+# still costs ~150-300 MB and ~6-9 s of startup on the 1-vCPU box (measured 2026-12-15).
+OPENCODE_MAX_PARALLEL = int(os.environ.get("OPENCODE_MAX_PARALLEL", "3"))
+CODEX_MAX_PARALLEL = int(os.environ.get("CODEX_MAX_PARALLEL", "2"))
+# Chat mode: every OpenCode tool off (verified: the model reports it has no file/command tools).
+OPENCODE_CHAT_CONFIG = json.dumps({"tools": {"*": False}})
 
 # Browser sessions injected by the BFF as an upstream request header. LiteLLM
 # exposes inbound headers under litellm_params.metadata.headers for custom
@@ -64,7 +76,7 @@ ARGV_PROMPT_LIMIT = 100_000
 SYSTEM_PROMPT_LIMIT = 60_000
 STDOUT_LINE_LIMIT = 32 * 1024 * 1024
 
-_MODEL_RE = re.compile(r"^(?P<tool>claude|agy|muse)(?P<agent>-agent)?(?:@(?P<cli_model>[\w.\-:/]+))?$")
+_MODEL_RE = re.compile(r"^(?P<tool>claude|agy|muse|opencode|codex)(?P<agent>-agent)?(?:@(?P<cli_model>[\w.\-:/#]+))?$")
 
 
 # --------------------------------------------------------------------------- #
@@ -73,7 +85,7 @@ _MODEL_RE = re.compile(r"^(?P<tool>claude|agy|muse)(?P<agent>-agent)?(?:@(?P<cli
 
 @dataclass(frozen=True)
 class Spec:
-    tool: str            # "claude" | "agy"
+    tool: str            # "claude" | "agy" | "muse" | "opencode" | "codex"
     agent: bool          # tools on, cwd=/workspace
     cli_model: str | None
 
@@ -92,7 +104,7 @@ def parse_model(model: str) -> Spec:
     if not m:
         raise CustomLLMError(
             status_code=400,
-            message=f"unknown CLI model '{model}'; expected cli/<claude|agy>[-agent][@model]",
+            message=f"unknown CLI model '{model}'; expected cli/<claude|agy|muse|opencode|codex>[-agent][@model]",
         )
     return Spec(m["tool"], bool(m["agent"]), m["cli_model"])
 
@@ -311,6 +323,35 @@ def build_command(spec: Spec, prompt: str, system: str, session_id: str | None,
             argv += ["--preset", "empty"]
         return argv, None, prompt_path
 
+    if spec.tool == "opencode":
+        # --standalone: a private server per call (no shared background service; ~2 s faster in the container).
+        # --archived keeps gateway sessions out of the box user's own `opencode` session list (same DB).
+        argv = [OPENCODE_BIN, "run", "--standalone", "--archived", "--format", "json"]
+        if spec.cli_model:
+            argv += ["--model", spec.cli_model]
+        if session_id:
+            argv += ["--session", session_id]
+        if spec.agent:
+            argv += ["--auto"]
+        if system and SYSTEM_MODE == "append" and not session_id:
+            prompt = f"<instructions>\n{system[:SYSTEM_PROMPT_LIMIT]}\n</instructions>\n\n{prompt}"
+        return argv, prompt, None  # prompt via stdin (verified)
+
+    if spec.tool == "codex":
+        argv = [CODEX_BIN, "exec", "--json", "--skip-git-repo-check", "--color", "never",
+                "-c", 'approval_policy="never"', "-C", cwd]
+        if spec.cli_model:
+            argv += ["--model", spec.cli_model]
+        if spec.agent:
+            argv += ["--dangerously-bypass-approvals-and-sandbox"]
+        else:
+            argv += ["--sandbox", "read-only", "--ephemeral"]  # chat: no session files; history is replayed
+        if session_id and spec.agent:
+            argv += ["resume", session_id]
+        if system and SYSTEM_MODE == "append" and not session_id:
+            prompt = f"<instructions>\n{system[:SYSTEM_PROMPT_LIMIT]}\n</instructions>\n\n{prompt}"
+        return argv + ["-"], prompt, None  # "-" = read the prompt from stdin
+
     # agy
     argv = [AGY_BIN, "--output-format", "json"]
     if session_id:
@@ -359,14 +400,23 @@ def _muse_usage(payload: dict) -> tuple[int, int]:
     return prompt, completion
 
 
-_sem: asyncio.Semaphore | None = None
+_sems: dict[str, asyncio.Semaphore] = {}
 
 
-def _semaphore() -> asyncio.Semaphore:
-    global _sem
-    if _sem is None:
-        _sem = asyncio.Semaphore(MAX_PARALLEL)
-    return _sem
+def _semaphore(tool: str = "claude") -> asyncio.Semaphore:
+    pool = tool if tool in ("opencode", "codex") else "heavy-cli"
+    if pool not in _sems:
+        _sems[pool] = asyncio.Semaphore(
+            {"opencode": OPENCODE_MAX_PARALLEL, "codex": CODEX_MAX_PARALLEL}.get(pool, MAX_PARALLEL))
+    return _sems[pool]
+
+
+def _opencode_error(ev: dict) -> str:
+    err = ev.get("error") or (ev.get("part") or {}).get("error") or {}
+    if isinstance(err, dict):
+        data = err.get("data") if isinstance(err.get("data"), dict) else {}
+        return str(err.get("message") or data.get("message") or err.get("type") or err.get("name") or "opencode error")
+    return str(err)
 
 
 async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
@@ -379,11 +429,15 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
     os.makedirs(cwd, exist_ok=True)
     argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
     try:
-        async with _semaphore():
+        env = None
+        if spec.tool == "opencode" and not spec.agent:
+            env = {**os.environ, "OPENCODE_CONFIG_CONTENT": OPENCODE_CHAT_CONFIG}
+        async with _semaphore(spec.tool):
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     cwd=cwd,
+                    env=env,
                     stdin=asyncio.subprocess.PIPE if stdin_text is not None else asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -436,6 +490,52 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
                             res.prompt_tokens, res.completion_tokens = _muse_usage(payload)
                         elif "fail" in pt or "error" in pt or "cancel" in pt:
                             res.error = str(payload.get("reason") or payload.get("error") or pt)
+                        continue
+
+                    if spec.tool == "opencode":
+                        try:
+                            ev = json.loads(s)
+                        except json.JSONDecodeError:
+                            raw_lines.append(s)
+                            continue
+                        kind = ev.get("type")
+                        part = ev.get("part") or {}
+                        if ev.get("sessionID"):
+                            res.session_id = ev["sessionID"]
+                        if kind == "text" and part.get("text"):
+                            t = ("\n\n" if streamed else "") + part["text"]
+                            streamed.append(t)
+                            yield t
+                        elif kind == "step_finish":
+                            tok = part.get("tokens") or {}
+                            res.prompt_tokens += int(tok.get("input") or 0) + int((tok.get("cache") or {}).get("read") or 0)
+                            res.completion_tokens += int(tok.get("output") or 0)
+                        elif kind == "error":
+                            res.error = _opencode_error(ev)
+                        continue
+
+                    if spec.tool == "codex":
+                        try:
+                            ev = json.loads(s)
+                        except json.JSONDecodeError:
+                            raw_lines.append(s)
+                            continue
+                        kind = ev.get("type")
+                        item = ev.get("item") or {}
+                        if kind == "thread.started" and spec.agent:  # chat runs are ephemeral: nothing to resume
+                            res.session_id = ev.get("thread_id")
+                        elif kind == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
+                            t = ("\n\n" if streamed else "") + item["text"]
+                            streamed.append(t)
+                            yield t
+                        elif kind == "turn.completed":
+                            u = ev.get("usage") or {}
+                            res.prompt_tokens += int(u.get("input_tokens") or 0)
+                            res.completion_tokens += int(u.get("output_tokens") or 0)
+                        elif kind in ("turn.failed", "error"):  # item-level "error" items are warnings
+                            err = ev.get("error") or {}
+                            res.error = str(err.get("message") if isinstance(err, dict) else err) or ev.get("message") \
+                                or "codex turn failed"
                         continue
 
                     if spec.tool != "claude":

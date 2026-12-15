@@ -76,12 +76,23 @@ chat_models:
   - claude-cli-opus
   - agy-cli
   - muse-cli
+  - agy-gemini-4-hydrogen-high
+  - opencode-gemini-4-argon
+  - opencode-qwen4-max
+  - opencode-kimi-k3.1-pro
+  - opencode-deepseek-v4-pro
+  - opencode-deepseek-v4.1-flash
+  - codex-gpt-6-luna
+  - ember
 
 agent_models:
   - claude-agent
   - agy-agent
   - muse-agent
   - muse-agent-contributor
+  - opencode-agent
+  - opencode-agent-deepseek
+  - codex-agent
 
 # Rough per-1M-token estimates used only for the shared daily cap and the
 # dashboard. They are deliberately conservative; they are not billing data.

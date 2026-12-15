@@ -37,7 +37,17 @@
         "claude-cli-opus":    { "name": "Claude Opus via CLI (chat)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 200000,  "output": 32000 } },
         "claude-agent":       { "name": "Claude Code agent (/workspaces/<session>)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 200000, "output": 32000 } },
         "agy-cli":            { "name": "Antigravity via CLI (chat)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 1000000, "output": 65536 } },
-        "agy-agent":          { "name": "Antigravity agent (/workspaces/<session>)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 1000000, "output": 65536 } }
+        "agy-agent":          { "name": "Antigravity agent (/workspaces/<session>)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 1000000, "output": 65536 } },
+        "ember":               { "name": "Muse Ember 1.1 (OpenRouter free, 50/day)", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 128000, "output": 16384 } },
+        "openrouter-free":     { "name": "OpenRouter free router (last resort)", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 128000, "output": 16384 } },
+        "nemotron-super-fast": { "name": "Nemotron 3.5 Super, thinking off", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 128000, "output": 16384 } },
+        "nemotron-ultra-fast": { "name": "Nemotron 3 Ultra, thinking off", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 128000, "output": 16384 } },
+        "nemotron-lightning-fast": { "name": "Nemotron 3.5 Lightning, thinking off", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 128000, "output": 16384 } },
+        "agy-gemini-4-hydrogen-high": { "name": "Gemini 4 Hydrogen High via Antigravity CLI", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 1000000, "output": 65536 } },
+        "agy-gemini-4-hydrogen-low": { "name": "Gemini 4 Hydrogen Low via Antigravity CLI", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 1000000, "output": 65536 } },
+        "codex-gpt-6-luna":    { "name": "GPT-6 Luna via Codex CLI (chat)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 200000, "output": 32000 } },
+        "codex-agent":         { "name": "Codex agent (/workspaces/<session>)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 200000, "output": 32000 } },
+        "opencode-agent":      { "name": "OpenCode agent, Kimi K3.1 Pro (/workspaces/<session>)", "capabilities": { "tools": false, "input": ["text"], "output": ["text"] }, "limit": { "context": 200000, "output": 32000 } }
       }
     },
     "opencode": {
