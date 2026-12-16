@@ -39,6 +39,23 @@ Matplotlib, schemdraw, KaTeX (the real parser, via V8) and Typst, plus a sandbox
 
 Measured costs: `agentcyto/tools/bench.json` (from `scripts/tools_bench.py` on the box); the manifest shows them.
 
+## Content tools (BFF MCP, `/api/tools/mcp`)
+
+Alongside the compute tools, the BFF serves its own tool suites in the same stateless MCP endpoint
+(design: `docs/mcp-content-os.md`):
+
+| Suite | Tools | What |
+|---|---|---|
+| Knowledge Bank | `kb_*` (`kb_mcp.py`) | search/read the KB from the MCP client |
+| PYQ explanations | `pyq_status`, `pyq_claim_batch`, `pyq_validate_batch`, `pyq_submit_batch` (`pyq_mcp.py`) | claim → write JSONL → validate → submit loop |
+| Exam sets | `exam_validate`, `exam_save_draft`, `exam_list_drafts` (`exam_mcp.py`) | Pariksha ExamConfig validation and drafts |
+| PDF parsing | `pdf_inspect`, `pdf_extract_text`, `pdf_crop_figure` (`pdf_mcp.py`) | scout, read the text layer with bboxes, crop figures to R2 |
+
+The `pdf_*` tools take a public `url` or an `r2_key` in the private PDF bucket (`R2_S3_ENDPOINT`,
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `PDF_R2_BUCKET` default `outstagram`, `PDF_R2_PREFIX` default
+`agentcyto-pdf/`). PDFs are parsed in memory (PyMuPDF, no disk writes); `pdf_crop_figure` renders the region,
+uploads the PNG to R2 and returns its key plus a one-hour presigned URL.
+
 ## Sandbox
 
 - Container `cli-gateway-tools-1` (`agentcyto-tools:local`): network `toolsnet` is `internal` (**no internet**);

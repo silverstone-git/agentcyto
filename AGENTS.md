@@ -183,6 +183,7 @@ docs so older references still resolve):
 | `docs/operations.md` | §10 runbooks, §11 verification, §13 change procedures, §15 troubleshooting |
 | `docs/reference.md` | §17 env key names, endpoints, critical paths, health one-liner |
 | `docs/tools.md` | compute tools service (SymPy/SciPy/ngspice/RDKit/Biopython/KaTeX/Typst/sandboxed Python): REST + MCP, sandbox, costs |
+| `docs/mcp-content-os.md` | MCP Content OS plan: `pyq_*` explanation loop, `pdf_*` + `exam_*` parsing loop, contracts, storage, phases |
 
 Other documents: `MASTER_PLAN.md` (roadmap), `TODO.md` (live checklist), `cli-gateway/README.md` (upstream overview).
 
