@@ -13,7 +13,7 @@ import hmac
 import os
 import secrets
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -92,11 +92,12 @@ async def oauth_authorize(
 @router.post("/oauth/token")
 async def oauth_token(request: Request):
     ct = request.headers.get("content-type", "")
+    raw = await request.body()
     if "application/json" in ct:
-        data = await request.json()
+        data = json.loads(raw) if raw else {}
     else:
-        form = await request.form()
-        data = dict(form)
+        parsed = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+        data = {k: v[0] if v else "" for k, v in parsed.items()}
 
     client_id = str(data.get("client_id") or "")
     client_secret = str(data.get("client_secret") or "")
