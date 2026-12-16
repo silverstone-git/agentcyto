@@ -35,6 +35,7 @@ import websearch
 import admin_gate
 import kb_mcp
 import oauth
+import pyq_mcp
 import attachments
 import pdf_admin
 import tty_gate
@@ -418,6 +419,13 @@ async def tools_mcp(request: Request):
                 "id": rpc.get("id"),
                 "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
             })
+        if name in pyq_mcp.TOOL_NAMES:
+            text, is_err = pyq_mcp.call_tool(db, name, params.get("arguments"))
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc.get("id"),
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+            })
 
     if method == "tools/list":
         resp = await _tools_proxy("POST", "/mcp", body)
@@ -427,6 +435,7 @@ async def tools_mcp(request: Request):
                 tools = data.get("result", {}).get("tools")
                 if isinstance(tools, list):
                     tools.extend(kb_mcp.TOOL_DEFS)
+                    tools.extend(pyq_mcp.TOOL_DEFS)
                     return JSONResponse(data)
             except Exception:
                 pass
@@ -438,6 +447,41 @@ async def tools_mcp(request: Request):
 @app.get("/api/tools/mcp")
 async def tools_mcp_get():
     return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@app.post("/api/tools/pyq/seed")
+async def pyq_seed(request: Request):
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    now = time.time()
+    added = 0
+    with db.conn() as c:
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            qid = obj.get("id")
+            if not qid:
+                continue
+            exam = str(obj.get("exam") or obj.get("source") or "")
+            cur = c.execute(
+                "INSERT OR IGNORE INTO pyq_queue (id, exam, payload, status, updated_at) VALUES (?,?,?,'pending',?)",
+                (qid, exam, line, now),
+            )
+            added += cur.rowcount
+    return JSONResponse({"ok": True, "added": added, "queue": pyq_mcp._status(db)})
+
+
+@app.get("/api/tools/pyq/export")
+async def pyq_export(status: str = "agree"):
+    if status not in ("agree", "flagged"):
+        return JSONResponse({"error": "status must be agree or flagged"}, status_code=400)
+    rows = db.conn().execute(
+        "SELECT result FROM pyq_queue WHERE status = ? AND result IS NOT NULL ORDER BY updated_at",
+        (status,),
+    ).fetchall()
+    body = "\n".join(r["result"] for r in rows) + ("\n" if rows else "")
+    return Response(body, media_type="application/x-ndjson")
 
 
 @app.post("/api/tools/{name}")

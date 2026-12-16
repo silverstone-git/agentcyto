@@ -269,6 +269,17 @@ CREATE TABLE IF NOT EXISTS kb_section_enrich (
 CREATE INDEX IF NOT EXISTS idx_kb_section_enrich_doc ON kb_section_enrich(document_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS kb_section_enrich_fts USING fts5(
   id UNINDEXED, body, tokenize='porter unicode61');
+
+CREATE TABLE IF NOT EXISTS pyq_queue (
+  id TEXT PRIMARY KEY,
+  exam TEXT,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  claimed_at REAL,
+  result TEXT,
+  updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pyq_queue_status ON pyq_queue(status);
 """
 
 

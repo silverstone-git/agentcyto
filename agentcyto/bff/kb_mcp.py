@@ -97,7 +97,7 @@ def _resolve_doc_path(source_path: str) -> Path | None:
 
 def _list_docs(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     skill = (args.get("skill") or "").strip()
-    rows = db.conn.execute(
+    rows = db.conn().execute(
         "SELECT id, title, file_name, source_path, node_count, equation_count, status "
         "FROM kb_documents WHERE status = 'ingested' ORDER BY id"
     ).fetchall()
@@ -125,7 +125,7 @@ def _outline(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     max_depth = max(1, min(3, int(args.get("max_depth") or 3)))
     types = ["chapter", "section", "subsection"][:max_depth]
     placeholders = ",".join("?" for _ in types)
-    rows = db.conn.execute(
+    rows = db.conn().execute(
         f"SELECT id, type, title, line_start, line_end FROM kb_nodes "
         f"WHERE document_id = ? AND type IN ({placeholders}) ORDER BY ordinal",
         (doc_id, *types),
@@ -173,7 +173,7 @@ def _search(db: DB, args: dict[str, Any]) -> dict[str, Any]:
         "ORDER BY rank LIMIT ?"
     )
     params.append(limit * 2 if skill else limit)
-    rows = db.conn.execute(sql, params).fetchall()
+    rows = db.conn().execute(sql, params).fetchall()
 
     results = []
     for r in rows:
@@ -209,12 +209,12 @@ def _grep(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     limit = max(1, min(50, int(args.get("limit") or 20)))
 
     if doc_id:
-        rows = db.conn.execute(
+        rows = db.conn().execute(
             "SELECT id, source_path FROM kb_documents WHERE id = ? AND status = 'ingested'",
             (doc_id,),
         ).fetchall()
     else:
-        rows = db.conn.execute(
+        rows = db.conn().execute(
             "SELECT id, source_path FROM kb_documents WHERE status = 'ingested' ORDER BY id"
         ).fetchall()
 
@@ -243,7 +243,7 @@ def _grep(db: DB, args: dict[str, Any]) -> dict[str, Any]:
 def _read(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     node_id = (args.get("node_id") or "").strip()
     if node_id:
-        r = db.conn.execute(
+        r = db.conn().execute(
             "SELECT id, document_id, type, title, content, latex, line_start, line_end "
             "FROM kb_nodes WHERE id = ?",
             (node_id,),
@@ -264,7 +264,7 @@ def _read(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     doc_id = (args.get("doc_id") or "").strip()
     if not doc_id:
         raise ValueError("doc_id or node_id is required")
-    row = db.conn.execute("SELECT source_path FROM kb_documents WHERE id = ?", (doc_id,)).fetchone()
+    row = db.conn().execute("SELECT source_path FROM kb_documents WHERE id = ?", (doc_id,)).fetchone()
     if not row:
         raise ValueError(f"doc_id not found: {doc_id}")
     path = _resolve_doc_path(row["source_path"])
