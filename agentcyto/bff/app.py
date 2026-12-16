@@ -33,6 +33,8 @@ import gw
 import handouts
 import websearch
 import admin_gate
+import kb_mcp
+import oauth
 import attachments
 import pdf_admin
 import tty_gate
@@ -345,6 +347,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="agentcyto BFF", lifespan=lifespan)
 app.include_router(pdf_admin.router)
+app.include_router(oauth.router)
 
 
 SERVICE_PATHS = {"/api/retrieve", "/api/kb/skills"}
@@ -398,7 +401,38 @@ async def tools_health():
 
 @app.post("/api/tools/mcp")
 async def tools_mcp(request: Request):
-    return await _tools_proxy("POST", "/mcp", await request.body())
+    body = await request.body()
+    try:
+        rpc = json.loads(body)
+    except Exception:
+        return await _tools_proxy("POST", "/mcp", body)
+
+    method = rpc.get("method")
+    if method == "tools/call":
+        params = rpc.get("params") or {}
+        name = params.get("name")
+        if name in kb_mcp.TOOL_NAMES:
+            text, is_err = kb_mcp.call_tool(db, name, params.get("arguments"))
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc.get("id"),
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+            })
+
+    if method == "tools/list":
+        resp = await _tools_proxy("POST", "/mcp", body)
+        if resp.status_code == 200:
+            try:
+                data = json.loads(resp.body)
+                tools = data.get("result", {}).get("tools")
+                if isinstance(tools, list):
+                    tools.extend(kb_mcp.TOOL_DEFS)
+                    return JSONResponse(data)
+            except Exception:
+                pass
+        return resp
+
+    return await _tools_proxy("POST", "/mcp", body)
 
 
 @app.get("/api/tools/mcp")
