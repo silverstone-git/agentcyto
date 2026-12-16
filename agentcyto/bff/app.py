@@ -36,6 +36,7 @@ import admin_gate
 import kb_mcp
 import oauth
 import pyq_mcp
+import exam_mcp
 import attachments
 import pdf_admin
 import tty_gate
@@ -426,6 +427,13 @@ async def tools_mcp(request: Request):
                 "id": rpc.get("id"),
                 "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
             })
+        if name in exam_mcp.TOOL_NAMES:
+            text, is_err = exam_mcp.call_tool(name, params.get("arguments"))
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc.get("id"),
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+            })
 
     if method == "tools/list":
         resp = await _tools_proxy("POST", "/mcp", body)
@@ -436,6 +444,7 @@ async def tools_mcp(request: Request):
                 if isinstance(tools, list):
                     tools.extend(kb_mcp.TOOL_DEFS)
                     tools.extend(pyq_mcp.TOOL_DEFS)
+                    tools.extend(exam_mcp.TOOL_DEFS)
                     return JSONResponse(data)
             except Exception:
                 pass
