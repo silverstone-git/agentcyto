@@ -502,6 +502,25 @@ async def pyq_export(status: str = "agree"):
     return Response(body, media_type="application/x-ndjson")
 
 
+@app.get("/api/tools/pyq/status")
+async def pyq_status_http():
+    return JSONResponse({"ok": True, "queue": pyq_mcp._status(db)})
+
+
+@app.post("/api/tools/pyq/ack")
+async def pyq_ack(request: Request):
+    """Mark exported results as merged into the content DB, so a later export does not return them again."""
+    body = await request.json()
+    ids = [str(x) for x in (body.get("ids") or [])][:500]
+    if not ids:
+        return JSONResponse({"ok": False, "error": "ids required"}, status_code=400)
+    with db.conn() as c:
+        q = ",".join("?" for _ in ids)
+        cur = c.execute(f"UPDATE pyq_queue SET status = 'merged', updated_at = ? "
+                        f"WHERE status = 'agree' AND id IN ({q})", (time.time(), *ids))
+    return JSONResponse({"ok": True, "merged": cur.rowcount, "queue": pyq_mcp._status(db)})
+
+
 @app.post("/api/tools/{name}")
 async def tools_call(name: str, request: Request):
     if not re.fullmatch(r"[a-z_]{2,40}", name):
