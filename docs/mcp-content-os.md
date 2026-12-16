@@ -1,16 +1,17 @@
 # MCP Content OS
 
-**Status:** plan (written 2026-12-16). Phase 1 partly built: `pyq_mcp.py`, `exam_mcp.py`, `pdf_mcp.py` in the BFF.
-**Related:** `docs/tools.md` (compute tools + the BFF MCP suites), `docs/knowledge-base.md` (KB), `TODO.md`.
+**Status:** living plan (written 2026-12-16, updated 2026-12-16 evening with the first pilot results).
+**Related:** `docs/tools.md` (compute tools + the BFF MCP suites), `docs/knowledge-base.md` (KB), `TODO.md`,
+`../SCHOOL_PYQ_PLAN.md` in the workspace (school past papers), `ORACLE_INTERACTION_GUIDE.md` (the box).
 
 ## 1. Goal
 
 Make `/api/tools/mcp` the single operating surface for producing Outstagram/Pariksha content: a model
-(Gemini, Claude, ...) drives two closed loops through plain tool calls, with no chat state on the server.
+(Gemini, Claude, ...) drives closed loops through plain tool calls, with no chat state on the server.
 
-1. **PYQ explanation loop** — claim a batch of unexplained past-paper questions, write explanations as
-   JSONL, validate, fix, submit.
-2. **Exam & book PDF parsing loop** — scout an exam PDF, parse it with deterministic primitives (text layer,
+1. **PYQ explanation loop** - claim a batch of past-paper questions, write the missing pieces as JSONL
+   (key, explanation, hints, key equations), validate, fix, submit.
+2. **Exam & book PDF parsing loop** - scout an exam PDF, parse it with deterministic primitives (text layer,
    bounding boxes, figure crops), assemble a Pariksha exam set or a Markdown book, validate, save.
 
 The model does perception and reasoning; the tools do compute, storage and validation. The MCP connection
@@ -34,18 +35,99 @@ sessions can run in parallel, retry, or resume without coordination.
 ```
 model ──MCP /api/tools/mcp──┬── compute tools (SymPy, KaTeX, RDKit, python_exec, ...)   [tools container]
                             ├── kb_*     knowledge base search/read                    [BFF + SQLite]
-                            ├── pyq_*    explanation queue                            [BFF + SQLite]
+                            ├── pyq_*    explanation/key queue                        [BFF + SQLite]
                             ├── exam_*   Pariksha exam-set validation and drafts      [BFF + /state]
                             └── pdf_*    PDF scouting/parsing and figure crops        [BFF + R2]
 ```
 
 - `agentcyto/bff/app.py` routes `tools/call` and merges each module's `TOOL_DEFS` into `tools/list`.
 - Modules follow one shape: `TOOL_DEFS`, `TOOL_NAMES`, `call_tool(name, arguments) -> (text, is_error)`.
+- The tool list on the box (2026-12-16) is 29 tools: 14 compute, 5 `kb_*`, 4 `pyq_*`, 3 `exam_*`, 3 `pdf_*`.
 - The same endpoint is reachable on the box (`127.0.0.1:8890`) and publicly through nginx with the master key.
 
-## 4. Loop A: PYQ explanations (`pyq_*`)
+## 4. Progress (2026-12-16)
 
-Already built (`agentcyto/bff/pyq_mcp.py`, queue table `pyq_queue`).
+Built and deployed during the first real content run:
+
+- [x] `pyq_mcp.py`: `pyq_status`, `pyq_claim_batch`, `pyq_validate_batch`, `pyq_submit_batch` (30-minute leases).
+- [x] `exam_mcp.py`: `exam_validate`, `exam_save_draft`, `exam_list_drafts`.
+- [x] `pdf_mcp.py`: `pdf_inspect`, `pdf_extract_text`, `pdf_crop_figure` (R2 upload + presigned URL, no disk).
+- [x] HTTP helpers for the server bridge in `app.py`: `POST /api/tools/pyq/seed`, `GET /api/tools/pyq/status`,
+      `GET /api/tools/pyq/export`, `POST /api/tools/pyq/ack`, `POST /api/tools/pyq/void`.
+- [x] `outstagram-server` bridge (`src/repository/pyq_explain_queue.py`) + admin endpoints
+      `GET /api/pyq-explain/status`, `POST /api/pyq-explain/queue`, `POST /api/pyq-explain/merge`.
+- [x] Pariksha admin tab "PYQ explanations" (`pariksha/src/admin/PyqExplainPanel.tsx`): counts, exam filter,
+      limit, include-explained, Queue, Merge into content.
+- [x] First real merges: 59 agreed explanations written into prod `pyqquestion` rows
+      (`explanation`, `hints`, `key_equations`, `explanation_source='ai'`) and acked in the queue
+      (`agree 0 → merged 59`), through the prod admin endpoint.
+- [x] Content backfill: 12 missing official GATE papers (2007-2014, 2016, 2018, 2019, 2021) imported into prod
+      from the local corpus; TIFR GS Physics 2027 (PhD) imported as `tifr_2027_phd`; the 5 `tifr_*_sol` coaching
+      compilations deliberately skipped (they duplicate official TIFR papers).
+- [x] Queue hygiene: 696 rows for papers not in prod were voided (payload kept), then 650 came back to pending
+      once their papers were imported. Queue: `pending 1741, merged 59, flagged 1, void 46`.
+
+Not deployed yet: `POST /api/tools/pyq/void` (committed to `main`, the box BFF still runs the previous image).
+
+## 5. Findings
+
+### 5.1 Models (measured 2026-12-16 through the gateway)
+
+| Alias | Actually served | Vision? | Speed on a CUET page |
+|---|---|---|---|
+| `heavy` | `cli/codex@gpt-6-luna` | **no** ("I can't see the page image") | - |
+| `light` | `nemotron-3.5-super-vl-120b` | yes | stalled >20 min on a dense page |
+| `gemini-flash` | `gemini-flash-lite-latest` (Gemini 3.5 Flash Lite) | yes | ~15 s |
+| `opencode-gemini-4-argon` | Gemini 4 (OpenCode) | yes | ~50 s |
+| `agy-gemini-4-hydrogen-high` | Gemini 4 (AGY) | yes | ~66 s |
+
+User decision (2026-12-16): **image-only PDFs get a strong vision model; text-layer PDFs are thrifted.**
+Implemented in `forge/pyq/jobworker.py` (`PYQ_MODEL_STRONG`, default `opencode-gemini-4-argon`, switched
+automatically when `render` reports `scan`); tagging always uses the thrifty model.
+
+### 5.2 NTA PDFs and keys
+
+- NTA's official "question paper" PDFs (TCS preview) carry a text layer with `Question Number`,
+  `Question Id`, `Options :` + Option IDs and `Correct Marks / Wrong Marks` - readable deterministically.
+  Several objects are corrupt (MuPDF syntax errors, a few pages with no text) but every page still renders.
+- A final-key PDF covers **every shift of a session**, and an option ID of one shift can equal a question ID
+  of another. Parsing must be anchored per subject block with alternating pairs, then matched against the
+  paper's own question IDs; naive "next token after a QID" pairing produced wrong keys.
+- JEE Main key blocks are `( Mathematics )`, `( Physics )`, `( Chemistry )`; each block is 25 pairs where
+  numerical-answer questions have only a short value (parity breaks if short tokens are filtered).
+- NEET papers print no Question IDs: its key is `Q.No -> option number`, joined by question number and
+  booklet code (`Test Booklet Code : 45`). Multiple correct answers print as `1,2` (`A,B`).
+- CUET papers are image-only scans, but they print Question IDs and Option IDs (verified with one vision
+  call); the CUET key is by Question ID with option numbers (`1`-`4`) as answers.
+
+### 5.2 School content gaps (prod)
+
+- GATE 2007-2014 have **no keys at all**; 2016/2018/2019/2021 have partial keys (39/24/36/23 of 55).
+  Keyless questions are skipped by `paper_exam`, so students never see them - explanations alone do not help.
+- 1,044 prod PYQ questions had no explanation before the queue was seeded (TIFR 2010-2020 the largest hole).
+- CBSE board papers are mostly subjective: `publish.to_question` skips `SUBJECTIVE`, so a CBSE Science
+  paper yields only its MCQ section (17 of 39 for CBSE 10 2025) and those MCQs have no key without a
+  marking-scheme parser (open decision, see `SCHOOL_PYQ_PLAN.md`).
+- The explanation queue can only accept questions that already have a key (`answer_source != "none"`),
+  which is why keyless papers cannot be enriched yet.
+
+### 5.3 Pipeline bugs found by the pilots (all fixed)
+
+- Windows local runs crashed on `read_text/write_text` without `encoding="utf-8"` (cp1252) in segment,
+  validate, render, keys and compare.
+- TCS previews repeat each question block: repeats were kept as `qNx2` variants; school papers are
+  continuous so a repeat is now deduped (JEE Advanced is deduped per subject block).
+- NAT answers like `3` were mistaken for option numbers; CUET option-number keys are now mapped only when
+  the exam asks for it (`option_numbers=True`).
+- Option labels printed as `1`-`4` were rejected by the schema; labels are normalised to A-H.
+- JEE Advanced restarts numbering per subject; numbers are now `M1/P1/C1` (subject assigned by page block).
+- JEE Main subject sections can be carried over wrongly from the previous page; the key's subject blocks
+  now override them (`keys/<doc>.sections.json`, keeping the "Section A/B" suffix).
+- Integer NAT answers were rejected by the schema; they are stringified.
+
+## 6. Loop A: PYQ explanation and key generation (`pyq_*`)
+
+Built for explanations (`agentcyto/bff/pyq_mcp.py`, table `pyq_queue`):
 
 ```
 pyq_claim_batch(count=10, exam?)  -> questions JSON (with figure refs), 30-minute lease
@@ -58,27 +140,33 @@ pyq_validate_batch(jsonl)        -> schema, KaTeX, option-label leaks, word coun
 pyq_submit_batch(jsonl)          -> agree → results, disagree/unsure → flagged, queue advances atomically
 ```
 
-Design notes:
-- Validation and submission share one validator, so submit can never accept what validate rejected.
-- Leases expire, so a dropped session's items return to `pending` instead of being lost.
-- `pyq_status` exposes queue counts for the model to decide whether to claim more.
-- Figures are referenced today; attaching them as MCP image content is a Phase 3 item.
+Planned extension - **key tasks in the same loop** (user idea, 2026-12-16: "whatever's missing: key, explanation..."):
 
-## 5. Loop B: exam & book PDF parsing (`pdf_*` + `exam_*`)
+1. Queue items get a kind (`key` or `explain`), inferred from the payload (no answer → key task).
+   The seeder splits on `answer_source == "none"` instead of skipping those rows.
+2. `pyq_validate_batch` branches by kind: key items validate `{id, key: "C" | "A,B" | "42" | "1.2:1.4",
+   why, confidence}` against the question's real option labels; explain items keep the current schema.
+3. `pyq_submit_batch` stores both the same way (agree/flagged).
+4. The server merge handles both: a key result writes `answer_label`/`answer_labels`/`answer_value`
+   with `answer_source="ai_key"`, and immediately queues the explanation task for that question.
+5. The Pariksha admin tab gains a "key" count; the Merge button handles both result types.
 
-### 5.1 Scout
+Status: designed, not built.
+
+## 7. Loop B: exam & book PDF parsing (`pdf_*` + `exam_*`)
+
+### 7.1 Scout
 
 ```
 pdf_inspect(url | r2_key)
   → {pages, kind: text|scan|mixed, text_pages, chars_per_page, toc, page_size_pt, metadata}
 ```
 
-The decision the model makes from it:
 - **text** → `pdf_extract_text(pages="1-5")` and work on the text layer.
 - **scan** → `pdf_crop_figure(page, full-page bbox, dpi=200)` for page images, then read them visually.
 - **mixed** → both, chapter by chapter.
 
-### 5.2 Parse
+### 7.2 Parse
 
 Per page or region the model:
 1. reads the text blocks (with bounding boxes) or the page crop,
@@ -90,7 +178,7 @@ Per page or region the model:
 `pdf_extract_text` returns `blocks: [{bbox, text}]` in PDF points, so a figure's bbox can be taken from the
 text around it instead of guessed.
 
-### 5.3 Assemble
+### 7.3 Assemble
 
 ```
 exam_validate(exam_json)            -> schema, options/answers, key_equations, hints, explanation_source
@@ -102,12 +190,7 @@ exam_save_draft(slug, exam_json)     -> /state/exams/<slug>.json for admin revie
 Books use the same primitives: extract every chapter page range from the TOC, write Markdown, and (Phase 2)
 save it into the KB source tree `repo/<skill>/` so it can be ingested like any other KB document.
 
-### 5.4 The closed loop
-
-The same claim → produce → validate → submit cycle as Loop A, with the PDF acting as the "queue": the model
-walks pages in order, keeps a small JSONL of records, validates at the end, and submits once.
-
-## 6. Data contracts
+## 8. Data contracts
 
 | Object | Shape |
 |---|---|
@@ -116,11 +199,12 @@ walks pages in order, keeps a small JSONL of records, validates at the end, and 
 | `pdf_extract_text` | `{pages: [{page, text, blocks: [{bbox: [x0,y0,x1,y1], text}]}], truncated}` |
 | `pdf_crop_figure` | `{r2_key, url (1 h), bytes, width, height, dpi, clip}` |
 | Explanation JSONL | `{id, verdict, hints[], explanation, key_equations[{latex,name,when}], key_note}` |
+| Key JSONL (planned) | `{id, key, why, confidence}` |
 | Exam set | Pariksha `ExamConfig` `{name, sections[{name, questions[]}]}` or `Question[]` |
 | Question | `{question, options[{label, value}], answer_label / answer_labels / answer_value / answer_range, marks, negative, section, key_equations, hints, explanation_source, figures}` |
 | Book Markdown | front matter (`skill`, `title`, `source`, `pages`), chapters as headings, `$...$`/`$$...$$` maths |
 
-## 7. Storage
+## 9. Storage
 
 | Where | What | Lifetime |
 |---|---|---|
@@ -128,10 +212,13 @@ walks pages in order, keeps a small JSONL of records, validates at the end, and 
 | R2 `outstagram` | `agentcyto-pdf/<file>` uploaded working PDFs | permanent (manual cleanup) |
 | R2 `outstagram` | `agentcyto-pdf/figures/<sha16>.png` crops, content-addressed | permanent |
 | BFF `/state/exams` | `exam_*` drafts (`<slug>.json`) | until published |
-| BFF SQLite `agentcyto.db` | `pyq_queue`, leases, jobs, sessions | operational |
+| BFF SQLite `agentcyto.db` | `pyq_queue` (payload, status, claimed_at, result), leases, jobs | operational |
 | KB `repo/<skill>/` | Markdown books after submission | permanent |
 
-## 8. Security and limits
+Queue statuses: `pending → claimed → agree | flagged → merged`, plus `void` (dropped from the work queue,
+payload kept so it can be returned to pending).
+
+## 10. Security and limits
 
 - URL fetching goes through the same public-host check as web search (`websearch._public_host`), re-checked
   after redirects; only `http(s)`.
@@ -141,9 +228,9 @@ walks pages in order, keeps a small JSONL of records, validates at the end, and 
 - KB writes keep the outsie Google admin gate; MCP calls sit behind the existing BFF auth boundary.
 - Tool errors are returned as text (`isError: true`), never raised into the MCP transport.
 
-## 9. End-to-end workflows
+## 11. Workflows
 
-### 9.1 School exam paper → Pariksha exam set
+### 11.1 School exam paper → Pariksha exam set
 
 ```
 pdf_inspect(r2_key)                       # 70 pages, text
@@ -153,47 +240,53 @@ exam_validate(records as Question[])       # schema + KaTeX
 exam_save_draft("jeem_2025_23jan_s2", …)   # admin reviews and publishes
 ```
 
-### 9.2 PDF → Markdown book
+### 11.2 PDF → Markdown book
 
 ```
 pdf_inspect → toc
 for each chapter: pdf_extract_text(pages) → Markdown with $…$ maths, figures via pdf_crop_figure
-exam/book submit (Phase 2) → repo/<skill>/<book>.md → KB ingest
+book_save (Phase 2) → repo/<skill>/<book>.md → KB ingest
 ```
 
-### 9.3 Explanation batch
+### 11.3 Enrichment / key batch
 
 ```
-pyq_claim_batch(10, exam="JEE_MAIN") → write → pyq_validate_batch → pyq_submit_batch
+pyq_claim_batch(10, exam="GATE_PH") → write → pyq_validate_batch → pyq_submit_batch
+# then, on the server: POST /api/pyq-explain/merge (or the Pariksha admin Merge button)
 ```
 
-## 10. Phases
+## 12. Phases
 
-- **Phase 1 (done / this change):** `pyq_*` queue tools, `exam_*` validate/draft tools, `pdf_inspect`,
-  `pdf_extract_text`, `pdf_crop_figure → R2`, wired into `/api/tools/mcp`.
-- **Phase 2:** `book_save` (Markdown into `repo/<skill>/`), `exam_submit` (straight to Pariksha), page-image
-  cache in R2 so a re-run does not re-render, a `pdf_status` job view, figure bboxes verified against the text
-  layer.
+- **Phase 1 (done):** `pyq_*` queue tools, `exam_*` validate/draft tools, `pdf_inspect`, `pdf_extract_text`,
+  `pdf_crop_figure → R2`, wired into `/api/tools/mcp`; the server bridge and the Pariksha admin tab.
+- **Phase 2 (next):** key tasks in the queue (section 6), `book_save` (Markdown into `repo/<skill>/`),
+  `exam_submit` (straight to Pariksha), page-image cache in R2 so a re-run does not re-render.
 - **Phase 3:** one `task_*` tool that exposes the current task from the queue (claim → output JSONL →
-  validate → submit automatically), per-item lease renewal, MCP image content for figures, cost accounting per
-  tool call.
+  validate → submit automatically), per-item lease renewal, MCP image content for figures, cost accounting
+  per tool call.
 - **Phase 4:** dashboards, regression tests (parser fixtures per exam), model routing (strong model for
   scanned pages, thrifty for text), Hinglish translation queue.
 
-## 11. Open decisions
+## 13. Open decisions
 
 1. Do exam drafts live on the box (`/state/exams`) or go straight to Pariksha's admin API?
 2. Figure URLs: presigned (private) or a public bucket domain like the PYQ pipeline's `outsiebucket`?
 3. Should the parsing loop live in MCP only, or share code with the `pyq-extract` Cloud Run worker?
-4. Model budget: which gateway model for scanned pages (measured: `opencode-gemini-4-argon` ≈ 50 s/page,
-   `agy-gemini-4-hydrogen-high` ≈ 66 s/page, `heavy` cannot see images)?
+4. Keys for GATE 2007-2014: run the AI solver, find official key PDFs, or leave the papers unkeyed?
+5. CBSE subjective questions: model answer as self-check, or objective sections only
+   (`SCHOOL_PYQ_PLAN.md` decision 2)?
 
-## 12. Acceptance tests
+## 14. Acceptance tests
 
+Passing today (2026-12-16):
 - `pdf_inspect` on a text paper reports `kind=text`; on a scan, `kind=scan`.
-- `pdf_extract_text` block bboxes match the visible text (spot-check 5 blocks per paper).
-- `pdf_crop_figure` uploads a PNG whose pixel size = clip × dpi/72, and the presigned URL returns it.
-- `exam_validate` rejects a missing `answer_label` on an MCQ and an unbalanced `$`.
-- `pyq_validate_batch` rejects an option-label leak and a bad KaTeX equation; `pyq_submit_batch` merges only
-  after the same checks pass.
+- `pdf_extract_text` returns blocks with bboxes (spot-checked against the page).
+- `pdf_crop_figure` uploaded a 105 KB PNG (1490×820 at 200 dpi) and the presigned URL resolves.
+- `POST /api/tools/pyq/seed` from the server bridge added questions; `status` and `export` round-trip.
+- `POST /api/pyq-explain/merge` on prod applied 59 results and acked them.
+- `exam_validate` rejects a missing MCQ `answer_label` and unbalanced `$`.
+
+Still to test:
+- `pyq_validate_batch` rejects an option-label leak and a bad KaTeX equation end-to-end.
 - A full paper round-trip: PDF → records → exam draft → published paper visible in the Pariksha admin.
+- Key tasks once built (section 6).
