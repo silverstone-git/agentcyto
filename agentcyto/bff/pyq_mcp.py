@@ -61,7 +61,7 @@ def _status(db: DB) -> dict[str, Any]:
     rows = db.conn().execute(
         "SELECT status, COUNT(*) AS n FROM pyq_queue GROUP BY status"
     ).fetchall()
-    counts = {"pending": 0, "claimed": 0, "agree": 0, "flagged": 0, "merged": 0}
+    counts = {"pending": 0, "claimed": 0, "agree": 0, "flagged": 0, "merged": 0, "void": 0}
     for r in rows:
         counts[r["status"]] = r["n"]
     counts["total"] = sum(counts.values())

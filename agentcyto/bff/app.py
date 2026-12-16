@@ -521,6 +521,28 @@ async def pyq_ack(request: Request):
     return JSONResponse({"ok": True, "merged": cur.rowcount, "queue": pyq_mcp._status(db)})
 
 
+@app.post("/api/tools/pyq/void")
+async def pyq_void(request: Request):
+    """Drop rows from the work queue (ids, or an id prefix such as 'gate_2007'), so workers stop claiming them.
+
+    Only pending/claimed rows change; finished results (agree/flagged) are kept.
+    """
+    body = await request.json()
+    ids = [str(x) for x in (body.get("ids") or [])][:500]
+    prefix = "".join(ch for ch in str(body.get("id_prefix") or "")[:40] if ch.isalnum() or ch in "_-")
+    if not ids and not prefix:
+        return JSONResponse({"ok": False, "error": "ids or id_prefix required"}, status_code=400)
+    with db.conn() as c:
+        if ids:
+            q = ",".join("?" for _ in ids)
+            cur = c.execute("UPDATE pyq_queue SET status = 'void', updated_at = ? "
+                            f"WHERE status IN ('pending','claimed') AND id IN ({q})", (time.time(), *ids))
+        else:
+            cur = c.execute("UPDATE pyq_queue SET status = 'void', updated_at = ? "
+                            "WHERE status IN ('pending','claimed') AND id LIKE ?", (time.time(), prefix + "%"))
+    return JSONResponse({"ok": True, "voided": cur.rowcount, "queue": pyq_mcp._status(db)})
+
+
 @app.post("/api/tools/{name}")
 async def tools_call(name: str, request: Request):
     if not re.fullmatch(r"[a-z_]{2,40}", name):
