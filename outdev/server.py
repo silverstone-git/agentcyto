@@ -879,6 +879,7 @@ async def call_tool(session: str, name: str, a: dict) -> str:
         branch = re.sub(r"[^A-Za-z0-9._/-]", "", a.get("branch") or "main")
         src = WORKSPACE / ".home" / "staging-src"
         shutil.rmtree(src, ignore_errors=True)
+        _run(["git", "-C", str(SERVER_REPO), "worktree", "prune"], SERVER_REPO, 60)  # as runner: never git as root
         r = _run(["git", "-C", str(SERVER_REPO), "fetch", "-q", "origin", branch], SERVER_REPO, 120)
         if r["exit"] != 0:
             return _fmt(r)
@@ -887,8 +888,7 @@ async def call_tool(session: str, name: str, a: dict) -> str:
         if r["exit"] != 0:
             return _fmt(r)
         argv = ["sh", "-c", f"gcloud run deploy outsie-staging --source {shlex.quote(str(src))} --region {GCP_REGION} "
-                            f"--port 8671 --quiet; rc=$?; git -C {shlex.quote(str(SERVER_REPO))} worktree remove -f "
-                            f"{shlex.quote(str(src))}; exit $rc"]
+                            f"--port 8671 --quiet; rc=$?; rm -rf {shlex.quote(str(src))}; exit $rc"]
         return json.dumps({"job_id": _start_job("deploy-staging", argv, WORKSPACE, False, _gcloud_env()),
                            "branch": branch, "note": "takes ~5-8 min; follow with job_status"})
     raise ToolError(f"unknown tool: {name}")
