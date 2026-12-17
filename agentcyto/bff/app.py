@@ -938,7 +938,7 @@ class KBReindexRequest(BaseModel):
 
 
 class KBEnrichRequest(BaseModel):
-    model: str = "heavy"
+    model: str = "heavy-strict"  # R7 quality floor
 
 
 def _expand_kb(docs: list[str] | None, skills: list[str] | None) -> list[str]:
@@ -1563,7 +1563,7 @@ async def handout_create(req: HandoutRequest, admin: str = Depends(require_kb_ad
 
 def _start_handout(hid: str) -> None:
     job = handouts.HandoutJob(hid=hid, db=db, kb=get_kb(db), gateway_url=GATEWAY_URL, master_key=MASTER_KEY,
-                              price=lambda m, u: estimate_cost(m, u), model=os.environ.get("HANDOUT_MODEL", "heavy"))
+                              price=lambda m, u: estimate_cost(m, u), model=os.environ.get("HANDOUT_MODEL", "heavy-strict"))
     _handout_tasks[hid] = asyncio.create_task(job.run())
 
 

@@ -13,7 +13,7 @@ Source: `cli-gateway/gateway/config.yaml`.
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
 | `heavy` | `cli/claude-alt@opus` | `claude-cli-opus` → `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
-| `heavy-strict` | `cli/claude-alt@opus` | `strict-claude-opus` (`cli/claude@opus`) → `strict-agy-gemini-4-hydrogen-high` → `strict-opencode-gemini-4-argon`, then **error** (no weaker model). For content jobs (R7, 2026-12-18): callers treat exhaustion as retry-later and check `x-litellm-model-name` ∈ {`cli/claude-alt@opus`, `cli/claude@opus`, `cli/agy@gemini-4-hydrogen-high`, `cli/opencode@opencode-go/gemini-4-argon`}. The `strict-*` names have no fallbacks of their own on purpose: LiteLLM follows a fallback model's own chain. |
+| `heavy-strict` | `cli/claude-alt@opus` | `strict-claude-opus` (`cli/claude@opus`) → `strict-agy-gemini-4-hydrogen-high` → `strict-opencode-gemini-4-argon`, then **error** (no weaker model). For content jobs (R7, 2026-12-18): callers treat exhaustion as retry-later and check `x-litellm-model-name` ∈ {`cli/claude-alt@opus`, `cli/claude@opus`, `cli/agy@gemini-4-hydrogen-high`, `cli/opencode@opencode-go/gemini-4-argon`}. The `strict-*` names have no fallbacks of their own on purpose: LiteLLM follows a fallback model's own chain. Callers (2026-12-18): outstagram pyq-extract job, pyq_explain, AI question generation, agentcyto KB summaries/enrichment (`kb_enrich.py`), handouts. Each GW log line carries `job` (header `x-gw-job`, else the User-Agent name). |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 | `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-ultra-fast` → `opencode-muse-ember-1.1` → `agy-gemini-4-hydrogen-low` → `opencode-mimo-v2.6-pro` → `opencode-deepseek-v4.1-flash` → `opencode-minimax-m4` → `opencode-glm-5.4` → `opencode-mimo-v2.6-flash` → `codex-gpt-6-luna` → `codex-gpt-5.6-luna` → `nemotron-bolt` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
@@ -365,6 +365,7 @@ Streams: thinking control applies; empty streamed replies can't be retried mid-s
 ```bash
 docker logs --since 24h cli-gateway-gateway-1 2>&1 | python3 cli-gateway/scripts/gwstats.py            # per backend
 docker logs --since 24h cli-gateway-gateway-1 2>&1 | python3 cli-gateway/scripts/gwstats.py --by asked # per alias
+docker logs --since 24h cli-gateway-gateway-1 2>&1 | python3 cli-gateway/scripts/gwstats.py --strict   # R7: heavy-strict share by responder per job; ALERT + exit 2 on a non-allowed responder
 ```
 Calls, failures (top error / quota id), fallbacks, empty replies, `finish=length`, p50/p90 latency, median
 reasoning/output tokens, and an asked → served fallback table. Check this before re-ordering chains.

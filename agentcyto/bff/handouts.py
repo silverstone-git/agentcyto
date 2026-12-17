@@ -129,7 +129,7 @@ def latex_problems(field: str, text) -> list[str]:
 
 class HandoutJob:
     def __init__(self, *, hid: str, db, kb, gateway_url: str, master_key: str,
-                 price: Callable[[str | None, dict | None], float], model: str = "heavy"):
+                 price: Callable[[str | None, dict | None], float], model: str = "heavy-strict"):
         self.hid, self.db, self.kb = hid, db, kb
         self.gateway_url, self.master_key, self.price, self.model = gateway_url, master_key, price, model
 
@@ -158,7 +158,7 @@ class HandoutJob:
                 # max_tokens caps the answer; the gateway's guard adds reasoning headroom on thinking models.
                 rep = await gw.chat(self.gateway_url, self.master_key, self.model,
                                     [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=0,
-                                    json_mode=True, timeout=900)
+                                    json_mode=True, timeout=900, headers={"x-gw-job": "agentcyto-handouts"})
                 self.db.record_usage(self.hid, "admin:handouts", f"handout:{purpose}", rep.served,
                                      rep.prompt_tokens, rep.completion_tokens, self.price(rep.group, rep.usage))
                 self.log(f"{purpose}: {rep.describe()}")

@@ -75,6 +75,18 @@ def _meta(kwargs: dict) -> dict:
     return m if isinstance(m, dict) else {}
 
 
+def _job(data: dict, meta: dict) -> str | None:
+    """Which job made the call: header x-gw-job, else the User-Agent without its version
+    ("outstagram-pyq-explain/1.0" -> "outstagram-pyq-explain"). Used by gwstats.py --strict (R7)."""
+    for h in ((data.get("proxy_server_request") or {}).get("headers"), meta.get("headers")):
+        if isinstance(h, dict):
+            low = {str(k).lower(): v for k, v in h.items()}
+            v = low.get("x-gw-job") or low.get("user-agent")
+            if v:
+                return str(v).split("/")[0].split(" ")[0][:60]
+    return None
+
+
 def _emit(rec: dict) -> None:
     print("GW " + json.dumps(rec, default=str, separators=(",", ":")), file=sys.stdout, flush=True)
 
@@ -130,6 +142,7 @@ class Guard(CustomGuardrail):
             if not isinstance(m, dict):
                 m = data["metadata"] = {}
             m.setdefault("gw_asked", data.get("model"))
+            m.setdefault("gw_job", _job(data, m))
             m.setdefault("gw_t0", time.time())
         except Exception:  # noqa: BLE001 - never block a request because of bookkeeping
             pass
@@ -205,6 +218,8 @@ class Guard(CustomGuardrail):
         rec = {"ok": ok, "asked": asked, "group": group, "served": _backend(kwargs) or slo.get("model"),
                "fallback": bool(asked and group and asked != group), "s": secs,
                "stream": bool(kwargs.get("stream")), "max_tokens": kwargs.get("max_tokens")}
+        if meta.get("gw_job"):
+            rec["job"] = meta["gw_job"]
         if meta.get("gw_guard"):
             rec["guard"] = meta["gw_guard"]
         return rec

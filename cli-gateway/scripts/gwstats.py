@@ -3,6 +3,8 @@
 
   docker logs --since 24h cli-gateway-gateway-1 2>&1 | python3 cli-gateway/scripts/gwstats.py
   ... | python3 cli-gateway/scripts/gwstats.py --by asked      # what clients asked for (default: served backend)
+  ... | python3 cli-gateway/scripts/gwstats.py --strict         # R7: heavy-strict share by responder per job, ALERT
+                                                                 # (exit 2) on any responder outside the allowed set
 
 Per model: calls, failures (+ the most common error/quota), fallbacks, empty replies, finish=length,
 median/p90 latency, median reasoning and output tokens, and how often the guard changed a request.
@@ -20,6 +22,34 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, int(q * len(xs)))]
 
 
+STRICT_ALIAS = "heavy-strict"
+STRICT_ALLOWED = {"cli/claude-alt@opus", "cli/claude@opus", "cli/agy@gemini-4-hydrogen-high",
+                  "cli/opencode@opencode-go/gemini-4-argon"}  # keep in sync with config.yaml heavy-strict
+
+
+def strict(rows) -> int:
+    """Per job (User-Agent / x-gw-job): share of successful heavy-strict items by responder, failures (exhaustion
+    is retried later by the caller), and an ALERT line for any responder outside the allowed set."""
+    rs = [r for r in rows if r.get("asked") == STRICT_ALIAS]
+    if not rs:
+        print("no heavy-strict calls in this window")
+        return 0
+    jobs = defaultdict(list)
+    for r in rs:
+        jobs[str(r.get("job") or "?")].append(r)
+    bad = 0
+    for job, xs in sorted(jobs.items(), key=lambda kv: -len(kv[1])):
+        ok = [x for x in xs if x.get("ok")]
+        c = Counter(str(x.get("served") or "?") for x in ok)
+        share = ", ".join(f"{s} {100 * n / len(ok):.0f}%" for s, n in c.most_common()) if ok else "-"
+        print(f"{job:32} ok {len(ok):>4}  fail-attempts {len(xs) - len(ok):>3}  {share}")
+        for s, n in c.items():
+            if s not in STRICT_ALLOWED:
+                bad += n
+                print(f"ALERT {job}: {n} heavy-strict replies served by {s} (not allowed)")
+    return 2 if bad else 0
+
+
 def main() -> None:
     by = "asked" if "--by" in sys.argv and sys.argv[sys.argv.index("--by") + 1] == "asked" else "served"
     rows = []
@@ -34,6 +64,8 @@ def main() -> None:
     if not rows:
         print("no GW lines (is guard.py registered under litellm_settings.callbacks?)")
         return
+    if "--strict" in sys.argv:
+        sys.exit(strict(rows))
     g = defaultdict(list)
     for r in rows:
         g[str(r.get(by) or "?")].append(r)

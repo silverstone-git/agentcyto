@@ -23,6 +23,15 @@ import httpx
 log = logging.getLogger("agentcyto.gw")
 
 
+# R7 quality floor (2026-12-18): content jobs ask for STRICT_ALIAS (gateway config `heavy-strict`: Opus via two
+# logins, agy Gemini 4 Hydrogen high, OpenCode Gemini 4 Argon, then an error). A reply served by anything else is
+# refused (GatewayError, status None). Text only here: agy/OpenCode drop images, so vision callers need Claude.
+# Keep in sync with outstagram-server forge/llmio.py and lib/ai.py.
+STRICT_ALIAS = "heavy-strict"
+STRICT_BACKENDS = frozenset({"cli/claude-alt@opus", "cli/claude@opus", "cli/agy@gemini-4-hydrogen-high",
+                             "cli/opencode@opencode-go/gemini-4-argon"})
+
+
 class GatewayError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None, served: str | None = None,
                  finish: str | None = None):
@@ -114,6 +123,9 @@ def _parse(r: httpx.Response, asked: str, t0: float) -> Reply:
             pass
         log.warning("gw %s -> HTTP %s in %.1fs: %s", asked, r.status_code, time.monotonic() - t0, detail)
         raise GatewayError(f"gateway {r.status_code} for {asked}: {detail}", status=r.status_code)
+    if asked == STRICT_ALIAS and served not in STRICT_BACKENDS:
+        log.warning("gw %s answered by %s: refused", asked, served)
+        raise GatewayError(f"{asked} answered by {served}, outside the allowed set", served=served)
     data = r.json()
     choice = (data.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
@@ -148,11 +160,11 @@ async def chat(gateway_url: str, key: str, model: str, messages: list[dict], *, 
 
 def chat_sync(gateway_url: str, key: str, model: str, messages: list[dict], *, max_tokens: int | None = None,
               temperature: float | None = None, json_mode: bool = False, reasoning_effort: str | None = None,
-              timeout: float = 300, extra: dict | None = None) -> Reply:
-    """Same as chat(), for scripts."""
+              timeout: float = 300, headers: dict | None = None, extra: dict | None = None) -> Reply:
+    """Same as chat(), for scripts. headers={"x-gw-job": name} tags the call in the gateway log (gwstats --strict)."""
     t0 = time.monotonic()
     r = httpx.post(f"{gateway_url.rstrip('/')}/v1/chat/completions",
                    json=_body(model, messages, max_tokens, temperature, json_mode, reasoning_effort, extra),
-                   headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                   headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", **(headers or {})},
                    timeout=httpx.Timeout(timeout, connect=15))
     return _parse(r, model, t0)

@@ -912,7 +912,7 @@ class KB:
     # -- Stage B: LLM enrichment ---------------------------------------- #
 
     async def enrich_section_summaries(self, gateway_url: str, master_key: str,
-                                       model: str = "heavy") -> dict:
+                                       model: str = "heavy-strict") -> dict:
         """Use the LLM to write one-paragraph summaries for each section."""
         import httpx
         sections = []
@@ -936,7 +936,8 @@ class KB:
             )
             try:
                 rep = await gw.chat(gateway_url, master_key, model, [{"role": "user", "content": prompt}],
-                                    reasoning_effort="none", timeout=120)
+                                    reasoning_effort="none", timeout=120,
+                                    headers={"x-gw-job": "agentcyto-kb-summaries"})
                 summary = rep.text.strip()
                 with self.db.conn() as c:
                     c.execute(

@@ -5,7 +5,7 @@ likely student questions. Retrieval matches questions against this index and pul
 passages into the fused ranking (+5 points hit@1, +9 hit@3 on the 142-question textbook eval).
 
   # generate for documents that have no enrichment yet (resumable; run inside the bff container or locally)
-  python agentcyto/scripts/kb_enrich.py run [--docs id,id | --skills physics] [--model gemini-flash-lite] [--conc 3] [--dry]
+  python agentcyto/scripts/kb_enrich.py run [--docs id,id | --skills physics] [--model heavy-strict] [--conc 3] [--dry]
   # NCERT books (doc id contains 'ncert') get a school-student prompt; the rest a GATE/NET one
   # import rows produced elsewhere (same schema, or retrieval_lab's enrich.db `sec` table)
   python agentcyto/scripts/kb_enrich.py import path/to/enrich.db [--map old_doc_id=new_doc_id ...]
@@ -88,16 +88,19 @@ def chat(prompt: str, model: str) -> dict | None:
         try:
             # Thinking off: the JSON fields don't need it, and Nemotron reasoning once ate the whole max_tokens.
             rep = gw.chat_sync(url, key, model, [{"role": "user", "content": prompt}], max_tokens=4000,
-                               temperature=0, json_mode=True, reasoning_effort="none", timeout=300)
+                               temperature=0, json_mode=True, reasoning_effort="none", timeout=300,
+                               headers={"x-gw-job": "agentcyto-kb-enrich"})
             out = rep.json()
             if isinstance(out, list) and out and isinstance(out[0], dict):
                 out = out[0]
             if isinstance(out, dict):
+                out["_served"] = rep.served  # R7: the backend that wrote it, kept with the row
                 return out
             print(f"  no JSON object from {rep.served} (attempt {attempt + 1})", file=sys.stderr, flush=True)
         except gw.GatewayError as exc:
             print(f"  gateway: {str(exc)[:200]} (attempt {attempt + 1})", file=sys.stderr, flush=True)
-            time.sleep(60 if exc.rate_limited else 3 + 5 * attempt)
+            # heavy-strict exhausted (every allowed backend failed) or refused: back off; a re-run retries the rest
+            time.sleep(60 if exc.rate_limited else (120 * (attempt + 1) if model == gw.STRICT_ALIAS else 3 + 5 * attempt))
         except Exception as exc:  # noqa: BLE001
             print(f"  {type(exc).__name__}: {str(exc)[:200]} (attempt {attempt + 1})", file=sys.stderr, flush=True)
             time.sleep(3 + 5 * attempt)
@@ -164,7 +167,7 @@ def main():
     ap.add_argument("path", nargs="?")
     ap.add_argument("--docs", default="")
     ap.add_argument("--skills", default="")
-    ap.add_argument("--model", default="gemini-flash-lite")
+    ap.add_argument("--model", default="heavy-strict")  # R7 quality floor (was gemini-flash-lite)
     ap.add_argument("--conc", type=int, default=3)
     ap.add_argument("--dry", action="store_true", help="run: only count the sections to enrich")
     ap.add_argument("--map", action="append", default=[], help="import: old_doc_id=new_doc_id (repeatable)")
