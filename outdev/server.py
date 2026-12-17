@@ -45,9 +45,9 @@ PROTOCOL = "2025-06-18"
 AUD = "outdev-mcp"
 WORKSPACE = Path(os.environ.get("OUTDEV_WORKSPACE", "/home/ubuntu/cyto/outstagram-workspace")).resolve()
 DEVMCP = WORKSPACE / ".devmcp"
-RUN_UID = int(os.environ.get("OUTDEV_RUN_UID", "1500"))  # "runner": not the host's ubuntu (1000), so it cannot
-# read .devmcp; its group is ubuntu's (1000) and the repos are group-writable, so files stay editable by the owner.
-RUN_GID = int(os.environ.get("OUTDEV_RUN_GID", "1000"))
+RUN_UID = int(os.environ.get("OUTDEV_RUN_UID", "1500"))  # "runner": not the host's ubuntu (1001), so it cannot
+# read .devmcp; its group is ubuntu's (1001 on this box) and the repos are group-writable, so files stay editable by the owner.
+RUN_GID = int(os.environ.get("OUTDEV_RUN_GID", "1001"))
 GCP_PROJECT = os.environ.get("OUTDEV_GCP_PROJECT", "top-athlete-472606-v4")
 GCP_REGION = os.environ.get("OUTDEV_GCP_REGION", "asia-northeast1")
 PROD_TRIGGER = os.environ.get("OUTDEV_PROD_TRIGGER", "rmgpgab-outsie-asia-northeast1-silverstone-git-outstagram--mugd")

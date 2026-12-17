@@ -11,7 +11,7 @@ RUN apt-get update \
  && npm install -g bun@1 && npm cache clean --force \
  && rm -rf /var/lib/apt/lists/* /usr/lib/google-cloud-sdk/bin/anthoscli /usr/lib/google-cloud-sdk/platform/bundledpythonunix
 RUN pip install "fastapi==0.115.*" "uvicorn==0.32.*" "httpx==0.27.*" "pyjwt==2.*" "psycopg[binary]==3.2.*"
-RUN groupadd -g 1000 ws && useradd -u 1500 -g 1000 -M -s /usr/sbin/nologin runner
+RUN groupadd -g 1001 ws && useradd -u 1500 -g 1001 -M -s /usr/sbin/nologin runner
 COPY outdev-ssh /usr/local/bin/outdev-ssh
 RUN chmod 755 /usr/local/bin/outdev-ssh
 WORKDIR /app
