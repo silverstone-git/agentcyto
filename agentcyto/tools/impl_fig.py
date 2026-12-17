@@ -257,7 +257,13 @@ def tikz_render(a: dict) -> dict:
     if engine not in ("pdflatex", "lualatex"):
         raise ToolError("engine must be pdflatex or lualatex")
     open("main.tex", "w", encoding="utf-8").write(doc)
-    env = {**os.environ, "HOME": os.getcwd(), "TEXMFVAR": os.environ.get("TEXMFVAR", "/opt/texmf-var")}
+    env = {**os.environ, "HOME": os.getcwd()}
+    if engine == "lualatex":  # luaotfload must write its cache: copy the prebuilt one into this call's temp dir
+        import shutil
+        src = os.environ.get("TEXMFVAR", "/opt/texmf-var")
+        if os.path.isdir(src):
+            shutil.copytree(src, "texmf-var", dirs_exist_ok=True)
+        env["TEXMFVAR"] = os.path.join(os.getcwd(), "texmf-var")
     p = subprocess.run([engine, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex"],
                        capture_output=True, text=True, timeout=55, env=env)
     if p.returncode != 0 or not os.path.exists("main.pdf"):
