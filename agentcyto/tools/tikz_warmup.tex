@@ -1,0 +1,12 @@
+\documentclass[tikz,border=2pt]{standalone}
+\usepackage{amsmath}
+\usepackage{circuitikz}
+\usepackage{pgfplots}\pgfplotsset{compat=1.18}
+\usepackage{iftex}
+\ifluatex\usepackage[compat=1.1.0]{tikz-feynman}\fi
+\begin{document}
+\begin{tikzpicture}\draw (0,0) circle (1) node {$E=mc^2$};\end{tikzpicture}
+\begin{circuitikz}\draw (0,0) to[R=$R$] (2,0) to[C=$C$] (2,-2);\end{circuitikz}
+\begin{tikzpicture}\begin{axis}\addplot3[surf,domain=-1:1,samples=5]{x^2-y^2};\end{axis}\end{tikzpicture}
+\ifluatex\feynmandiagram [horizontal=a to b] {i1 -- [fermion] a -- [fermion] i2, a -- [photon] b, f1 -- [fermion] b -- [fermion] f2};\fi
+\end{document}

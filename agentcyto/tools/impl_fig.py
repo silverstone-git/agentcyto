@@ -1,4 +1,4 @@
-"""Figure, typesetting and code tools: plot, circuit_svg, latex_check, typst_render, python_exec."""
+"""Figure, typesetting and code tools: plot, circuit_svg, latex_check, typst_render, tikz_render, python_exec."""
 from __future__ import annotations
 
 import base64
@@ -219,6 +219,63 @@ def typst_render(a: dict) -> dict:
     else:
         arts.append({"name": "main.pdf", "mime": "application/pdf", "base64": base64.b64encode(open("main.pdf", "rb").read()).decode()})
     return {"pages_returned": len(arts), "warnings": (p.stderr or "")[-1500:] or None, "_artifacts": arts}
+
+
+_TIKZ_ENVS = ("tikzpicture", "circuitikz", "feynman")
+
+
+def _tikz_document(src: str, packages: list[str]) -> str:
+    """A bare picture (or picture body) -> a full standalone document; a full document passes through."""
+    if "\\documentclass" in src:
+        return src
+    pk = {p.strip() for p in packages if re.fullmatch(r"[A-Za-z0-9-]+", p.strip() or "")}
+    if "circuitikz" in src or "to[R" in src or "to[C" in src:
+        pk.add("circuitikz")
+    if "feynman" in src:
+        pk.add("tikz-feynman")
+    if "\\begin{axis}" in src or "\\addplot" in src:
+        pk.add("pgfplots")
+    lines = ["\\documentclass[tikz,border=4pt]{standalone}", "\\usepackage{amsmath,amssymb}"]
+    for p in sorted(pk):
+        if p == "tikz-feynman":
+            lines.append("\\usepackage[compat=1.1.0]{tikz-feynman}")
+        elif p == "pgfplots":
+            lines.append("\\usepackage{pgfplots}\\pgfplotsset{compat=1.18}")
+        elif p != "tikz":
+            lines.append(f"\\usepackage{{{p}}}")
+    lines.append("\\usetikzlibrary{arrows.meta,calc,positioning,decorations.pathmorphing,decorations.markings,3d,"
+                 "shapes,patterns,angles,quotes}")
+    body = src
+    if not any(f"\\begin{{{e}}}" in src for e in _TIKZ_ENVS) and "\\feynmandiagram" not in src:
+        body = "\\begin{tikzpicture}\n" + src + "\n\\end{tikzpicture}"
+    return "\n".join(lines) + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
+
+
+def tikz_render(a: dict) -> dict:
+    doc = _tikz_document(a["source"], a.get("packages") or [])
+    engine = a.get("engine") or ("lualatex" if "tikz-feynman" in doc else "pdflatex")
+    if engine not in ("pdflatex", "lualatex"):
+        raise ToolError("engine must be pdflatex or lualatex")
+    open("main.tex", "w", encoding="utf-8").write(doc)
+    env = {**os.environ, "HOME": os.getcwd(), "TEXMFVAR": os.environ.get("TEXMFVAR", "/opt/texmf-var")}
+    p = subprocess.run([engine, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex"],
+                       capture_output=True, text=True, timeout=55, env=env)
+    if p.returncode != 0 or not os.path.exists("main.pdf"):
+        log = open("main.log", encoding="utf-8", errors="replace").read() if os.path.exists("main.log") else p.stdout
+        errs = [ln for ln in log.splitlines() if ln.startswith("!") or ln.startswith("l.")]
+        raise ToolError("LaTeX failed: " + ("\n".join(errs[:12]) or log[-2500:]))
+    fmt = a.get("format") or "svg"
+    arts = []
+    if fmt in ("svg", "both"):
+        subprocess.run(["pdftocairo", "-svg", "-f", "1", "-l", "1", "main.pdf", "main.svg"], check=True, timeout=20)
+        arts.append({"name": "figure.svg", "mime": "image/svg+xml", "text": open("main.svg", encoding="utf-8").read()})
+    if fmt in ("png", "both"):
+        dpi = str(min(int(a.get("dpi") or 200), 400))
+        subprocess.run(["pdftocairo", "-png", "-r", dpi, "-singlefile", "-f", "1", "main.pdf", "figure"], check=True, timeout=20)
+        arts.append({"name": "figure.png", "mime": "image/png", "base64": base64.b64encode(open("figure.png", "rb").read()).decode()})
+    if fmt == "pdf":
+        arts.append({"name": "figure.pdf", "mime": "application/pdf", "base64": base64.b64encode(open("main.pdf", "rb").read()).decode()})
+    return {"engine": engine, "_artifacts": arts}
 
 
 _ART_EXT = {".svg": "image/svg+xml", ".png": "image/png", ".csv": "text/csv", ".json": "application/json",

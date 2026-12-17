@@ -28,6 +28,7 @@ DISPATCH = {
     "circuit_svg": ("impl_fig", "circuit_svg"),
     "latex_check": ("impl_fig", "latex_check"),
     "typst_render": ("impl_fig", "typst_render"),
+    "tikz_render": ("impl_fig", "tikz_render"),
     "python_exec": ("impl_fig", "python_exec"),
 }
 

@@ -36,7 +36,6 @@ import admin_gate
 import kb_mcp
 import oauth
 import pyq_mcp
-import exam_mcp
 import pdf_mcp
 import attachments
 import pdf_admin
@@ -421,20 +420,9 @@ async def tools_mcp(request: Request):
                 "id": rpc.get("id"),
                 "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
             })
-        if name in pyq_mcp.TOOL_NAMES:
-            text, is_err = pyq_mcp.call_tool(db, name, params.get("arguments"))
-            return JSONResponse({
-                "jsonrpc": "2.0",
-                "id": rpc.get("id"),
-                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
-            })
-        if name in exam_mcp.TOOL_NAMES:
-            text, is_err = exam_mcp.call_tool(name, params.get("arguments"))
-            return JSONResponse({
-                "jsonrpc": "2.0",
-                "id": rpc.get("id"),
-                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
-            })
+        # pyq_* (explanation queue) and exam_* (exam-set drafts) moved to the Pariksha OS MCP on outsie
+        # (https://outsie.aryan.cfd/mcp/pariksha, 2026-12-17): agentcyto's MCP is scientific computing +
+        # knowledge only. The queue itself still lives here; outsie reaches it over /api/tools/pyq/*.
         if name in pdf_mcp.TOOL_NAMES:
             text, is_err = pdf_mcp.call_tool(name, params.get("arguments"))
             return JSONResponse({
@@ -451,8 +439,6 @@ async def tools_mcp(request: Request):
                 tools = data.get("result", {}).get("tools")
                 if isinstance(tools, list):
                     tools.extend(kb_mcp.TOOL_DEFS)
-                    tools.extend(pyq_mcp.TOOL_DEFS)
-                    tools.extend(exam_mcp.TOOL_DEFS)
                     tools.extend(pdf_mcp.TOOL_DEFS)
                     return JSONResponse(data)
             except Exception:
@@ -541,6 +527,26 @@ async def pyq_void(request: Request):
             cur = c.execute("UPDATE pyq_queue SET status = 'void', updated_at = ? "
                             "WHERE status IN ('pending','claimed') AND id LIKE ?", (time.time(), prefix + "%"))
     return JSONResponse({"ok": True, "voided": cur.rowcount, "queue": pyq_mcp._status(db)})
+
+
+@app.post("/api/tools/pyq/claim")
+async def pyq_claim_http(request: Request):
+    """Claim a batch for an external worker (outsie's Pariksha OS MCP proxies pyq_claim_batch here)."""
+    args = await request.json() if (await request.body()) else {}
+    text, is_err = pyq_mcp.call_tool(db, "pyq_claim_batch", args)
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
+
+
+@app.post("/api/tools/pyq/validate")
+async def pyq_validate_http(request: Request):
+    text, is_err = pyq_mcp.call_tool(db, "pyq_validate_batch", await request.json())
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
+
+
+@app.post("/api/tools/pyq/submit")
+async def pyq_submit_http(request: Request):
+    text, is_err = pyq_mcp.call_tool(db, "pyq_submit_batch", await request.json())
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
 
 
 @app.post("/api/tools/{name}")

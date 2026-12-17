@@ -317,6 +317,28 @@ TOOLS: list[dict] = [
         "example": {"source": "#set page(width: auto, height: auto, margin: 8pt)\n$ integral_0^oo e^(-x^2) dif x = sqrt(pi)/2 $"},
     },
     {
+        "name": "tikz_render",
+        "tier": "T2", "est_ms": 2500, "est_rss_mb": 200, "timeout_s": 60,
+        "description": "Compile TikZ to SVG/PNG/PDF with real LaTeX: plain TikZ, circuitikz (circuits), tikz-feynman "
+                       "(Feynman diagrams, lualatex automatic layout), pgfplots (2D/3D plots). Pass a bare picture body, a "
+                       "tikzpicture/circuitikz environment or a whole document; packages are added automatically when "
+                       "the source uses them. Use for textbook-quality physics/chemistry/maths figures.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "TikZ code, an environment, or a full LaTeX document."},
+                "packages": {"type": "array", "items": {"type": "string"},
+                             "description": "Extra packages, e.g. [\"siunitx\", \"chemfig\"]."},
+                "engine": {"type": "string", "enum": ["pdflatex", "lualatex"]},
+                "format": {"type": "string", "enum": ["svg", "png", "pdf", "both"], "description": "both = svg + png"},
+                "dpi": {"type": "integer", "description": "PNG resolution (default 200, max 400)."},
+            },
+            "required": ["source"],
+        },
+        "example": {"source": "\\draw[->] (0,0) -- (2,0) node[right] {$x$};\n\\draw[->] (0,0) -- (0,2) node[above] {$y$};\n"
+                              "\\draw[thick,blue] (0,0) parabola (1.5,1.8);"},
+    },
+    {
         "name": "python_exec",
         "tier": "T2", "est_ms": 2000, "est_rss_mb": 250, "timeout_s": 60,
         "description": "Run a Python 3.12 script in an isolated sandbox (no network, read-only system, 60 s, ~1 GB) "
