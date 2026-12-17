@@ -152,8 +152,9 @@ host's `~/.claude-alt` is bind-mounted there; `cli-gateway/.env` pins `CLAUDE_AL
 for the same `sudo`/`HOME=/root` reason as `CLAUDE_HOST_DIR`. It is a separate account login, not a copy: log in on
 the host with `CLAUDE_CONFIG_DIR=~/.claude-alt claude` then `/login` (or `bash cli-gateway/scripts/login.sh
 claude-alt` inside the container). Check with `CLAUDE_CONFIG_DIR=~/.claude-alt claude auth status --text`. It is
-the first fallback of `heavy` and `claude-cli-opus` (and of `claude-cli`), so when the primary account's quota is
-exhausted the same Opus request retries on the second account before leaving Claude. Verify both mounts with
+the first fallback of `claude-cli-opus`; `heavy` runs the alt login first and falls back to the primary login
+(`claude-cli-opus`), so when the alt account's quota is exhausted the same Opus request retries on the primary
+account before leaving Claude. Verify both mounts with
 `docker inspect cli-gateway-gateway-1 --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep claude` and
 smoke with `bash cli-gateway/scripts/smoke.sh --no-fallback claude-cli-opus claude-cli-opus-alt`.
 

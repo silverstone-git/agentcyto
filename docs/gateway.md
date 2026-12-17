@@ -12,7 +12,7 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `claude-cli-opus-alt` → `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
+| `heavy` | `cli/claude-alt@opus` | `claude-cli-opus` → `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 | `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-ultra-fast` → `opencode-muse-ember-1.1` → `agy-gemini-4-hydrogen-low` → `opencode-mimo-v2.6-pro` → `opencode-deepseek-v4.1-flash` → `opencode-minimax-m4` → `opencode-glm-5.4` → `opencode-mimo-v2.6-flash` → `codex-gpt-6-luna` → `codex-gpt-5.6-luna` → `nemotron-bolt` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
@@ -20,9 +20,10 @@ Source: `cli-gateway/gateway/config.yaml`.
 **2026-12-17: second Claude Code login in `heavy`.** The host's `~/.claude-alt` is bind-mounted at
 `/home/app/.claude-alt` (`CLAUDE_ALT_HOST_DIR`); models named `cli/claude-alt[@model]` run with
 `CLAUDE_CONFIG_DIR=/home/app/.claude-alt`, so they use that account's own credentials, settings and quota.
-`claude-cli-opus-alt` is the first fallback of `heavy` and `claude-cli-opus`; `claude-cli-alt` is the first
-fallback of `claude-cli`. It is a separate login (never a copy of `~/.claude/.credentials.json`: the rotating
-refresh token would revoke one side). Agent models still have no fallback chain.
+`claude-cli-opus-alt` is the first fallback of `claude-cli-opus`, while `heavy` itself runs the alt login first and
+falls back to `claude-cli-opus` (primary login). `claude-cli-alt` is the first fallback of `claude-cli`. It is a
+separate login (never a copy of `~/.claude/.credentials.json`: the rotating refresh token would revoke one side).
+Agent models still have no fallback chain.
 
 **2026-12-15: CLI models first (user's draft, `AGENTCYTO_HTGR_HANDOUT.md` in the workspace).** `heavy` runs Claude
 Opus, then the CLI chain: agy Gemini 4 Hydrogen (stands in for OpenCode's `gemini-4-neon`/`gemini-4-hydrogen`,

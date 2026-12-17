@@ -4,7 +4,7 @@
 model_list:
   # ---------- Preference aliases (best -> worst via router fallbacks) ----------
   - model_name: heavy
-    litellm_params: {model: cli/claude@opus, num_retries: 0}
+    litellm_params: {model: cli/claude-alt@opus, num_retries: 0}
   - model_name: heavy-tool
     litellm_params:
       model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
@@ -208,7 +208,8 @@ router_settings:
     # 2026-12-15 (user's draft): CLI models first. heavy = Claude Opus, then agy Hydrogen (stands in for the draft's
     # OpenCode neon/hydrogen until OpenCode Go lists them), the OpenCode Go chain, Codex Luna, then the API tail.
     # claude-cli (sonnet) is left out: it shares Opus's 5-hour subscription window, so it fails when Opus does.
-    - {"heavy": ["claude-cli-opus-alt", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
+    # 2026-12-17: heavy runs the second Claude login first, then the primary Claude login, then the rest.
+    - {"heavy": ["claude-cli-opus", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
     - {"heavy-tool": ["ember", "nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # light (user, 2026-12-15): API models first (fast, ~2-3 s), CLI models as fallbacks in the draft's order.
     # gemini-flash is left out: its 20/day/key free tier is what the forge PYQ jobs run on.
