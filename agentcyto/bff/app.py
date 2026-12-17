@@ -37,6 +37,7 @@ import kb_mcp
 import oauth
 import pyq_mcp
 import pdf_mcp
+import econ_mcp
 import attachments
 import pdf_admin
 import tty_gate
@@ -423,6 +424,13 @@ async def tools_mcp(request: Request):
         # pyq_* (explanation queue) and exam_* (exam-set drafts) moved to the Pariksha OS MCP on outsie
         # (https://outsie.aryan.cfd/mcp/pariksha, 2026-12-17): agentcyto's MCP is scientific computing +
         # knowledge only. The queue itself still lives here; outsie reaches it over /api/tools/pyq/*.
+        if name in econ_mcp.TOOL_NAMES:
+            text, is_err = await econ_mcp.call_tool(name, params.get("arguments"))
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc.get("id"),
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+            })
         if name in pdf_mcp.TOOL_NAMES:
             text, is_err = pdf_mcp.call_tool(name, params.get("arguments"))
             return JSONResponse({
@@ -440,6 +448,7 @@ async def tools_mcp(request: Request):
                 if isinstance(tools, list):
                     tools.extend(kb_mcp.TOOL_DEFS)
                     tools.extend(pdf_mcp.TOOL_DEFS)
+                    tools.extend(econ_mcp.TOOL_DEFS)
                     return JSONResponse(data)
             except Exception:
                 pass
