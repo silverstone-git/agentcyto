@@ -1,0 +1,24 @@
+# Outstagram dev MCP. Run on the box: docker compose -f outdev/docker-compose.yml up -d --build
+# The workspace is mounted at the SAME absolute path, so repo-local git config paths work inside and outside.
+services:
+  outdev:
+    build: .
+    image: outdev-mcp:local
+    container_name: outdev-mcp
+    env_file: /home/ubuntu/cyto/outstagram-workspace/.devmcp/secrets/outdev.env
+    environment:
+      OUTDEV_WORKSPACE: /home/ubuntu/cyto/outstagram-workspace
+    volumes:
+      - /home/ubuntu/cyto/outstagram-workspace:/home/ubuntu/cyto/outstagram-workspace
+      - /home/ubuntu/cyto/outstagram-workspace/.devmcp/gcloud/gcp-sa.json:/secrets/gcp-sa.json:ro
+      - /home/ubuntu/cyto/outstagram-workspace/.devmcp/secrets/root.crt:/secrets/root.crt:ro
+      - /home/ubuntu/cyto/outstagram-workspace/.devmcp/gitconfig:/secrets/gitconfig:ro
+      - /home/ubuntu/cyto/outstagram-workspace/.devmcp/ssh:/secrets/ssh:ro
+    ports:
+      - "127.0.0.1:8895:8000"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, KILL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    pids_limit: 512
+    restart: unless-stopped

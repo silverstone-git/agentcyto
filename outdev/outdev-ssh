@@ -1,0 +1,9 @@
+#!/bin/sh
+# GIT_SSH_COMMAND for the runner: pick the deploy key for the repo git is talking to
+# (git runs: outdev-ssh [-o ...] git@github.com "git-upload-pack 'silverstone-git/<repo>.git'").
+last=""; for a in "$@"; do last="$a"; done
+repo=$(printf '%s' "$last" | sed -n "s#.*silverstone-git/\([A-Za-z0-9._-]*\)\.git.*#\1#p; s#.*silverstone-git/\([A-Za-z0-9._-]*\)'.*#\1#p" | head -1)
+repo=${repo%.git}
+key=/run/outdev-ssh/$repo
+[ -f "$key" ] || { echo "outdev-ssh: no deploy key for '$repo'" >&2; exit 1; }
+exec ssh -i "$key" -o IdentitiesOnly=yes -o UserKnownHostsFile=/run/outdev-ssh/known_hosts -o StrictHostKeyChecking=yes -F /dev/null "$@"

@@ -1,0 +1,958 @@
+"""Outstagram dev MCP ("outdev"): a remote dev box for an external AI, jailed to ~/cyto/outstagram-workspace.
+
+Served at https://t.aryan.cfd/outdev/mcp (nginx -> 127.0.0.1:8895). Stateless Streamable HTTP (JSON-RPC 2.0 over
+POST), protocol 2025-06-18, OAuth 2.1 with one pre-registered client (authorization_code + PKCE S256,
+refresh_token, client_credentials); codes/tokens are JWTs signed with OUTDEV_SIGNING_KEY, audience "outdev-mcp".
+
+Isolation (see README.md):
+* every path is resolved inside WORKSPACE (symlinks resolved; escaping is refused);
+* anything that runs user-chosen code or programs (git, python, pip, npm/bun, awk, sed, grep, pipes, tests) runs as
+  RUN_UID 1500 (group = the host's ubuntu group, umask 002) with a scrubbed environment: no DB URLs, no OAuth secrets,
+  no GCP key. Those live in this server process (root in the container, /proc/1/environ is not readable by RUN_UID)
+  and in /secrets (root-only);
+* gcloud and SQL run only through fixed tools (deploy, logs, status, rollback, run_db_query) in this process;
+* destructive tools need confirm=true; outputs are capped; long jobs run in the background (job_status/kill_job).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import difflib
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlencode, urlparse
+
+import httpx
+import jwt
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+
+PATH = "/outdev/mcp"
+PROTOCOL = "2025-06-18"
+AUD = "outdev-mcp"
+WORKSPACE = Path(os.environ.get("OUTDEV_WORKSPACE", "/home/ubuntu/cyto/outstagram-workspace")).resolve()
+DEVMCP = WORKSPACE / ".devmcp"
+RUN_UID = int(os.environ.get("OUTDEV_RUN_UID", "1500"))  # "runner": not the host's ubuntu (1000), so it cannot
+# read .devmcp; its group is ubuntu's (1000) and the repos are group-writable, so files stay editable by the owner.
+RUN_GID = int(os.environ.get("OUTDEV_RUN_GID", "1000"))
+GCP_PROJECT = os.environ.get("OUTDEV_GCP_PROJECT", "top-athlete-472606-v4")
+GCP_REGION = os.environ.get("OUTDEV_GCP_REGION", "asia-northeast1")
+PROD_TRIGGER = os.environ.get("OUTDEV_PROD_TRIGGER", "rmgpgab-outsie-asia-northeast1-silverstone-git-outstagram--mugd")
+SERVER_REPO = WORKSPACE / "outstagram-server"
+MAX_OUT = 60_000
+ACCESS_MINUTES, REFRESH_DAYS = 60, 30
+_DEFAULT_HOSTS = ("claude.ai,claude.com,anthropic.com,gemini.google.com,google.com,chatgpt.com,openai.com,"
+                  "localhost,127.0.0.1")
+SERVICES = {"prod": "outsie", "staging": "outsie-staging"}
+SECRET_NAMES = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASS|DSN|URL|CREDENTIAL|AUTH)", re.I)
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+_cwd: dict[str, Path] = {}
+_jobs: dict[str, dict] = {}
+
+
+class ToolError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ OAuth ----------------------------------
+
+def _client() -> tuple[str, str]:
+    return os.environ.get("OUTDEV_OAUTH_CLIENT_ID", "").strip(), os.environ.get("OUTDEV_OAUTH_CLIENT_SECRET", "").strip()
+
+
+def _key() -> str:
+    k = os.environ.get("OUTDEV_SIGNING_KEY", "")
+    if len(k) < 32:
+        raise RuntimeError("OUTDEV_SIGNING_KEY missing")
+    return k
+
+
+def _base(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}"
+
+
+def _sign(claims: dict, ttl: timedelta) -> str:
+    return jwt.encode({**claims, "aud": AUD, "exp": datetime.now(timezone.utc) + ttl}, _key(), algorithm="HS256")
+
+
+def _verify(token: str, typ: str) -> Optional[dict]:
+    try:
+        c = jwt.decode(token or "", _key(), algorithms=["HS256"], audience=AUD)
+    except jwt.PyJWTError:
+        return None
+    return c if c.get("typ") == typ else None
+
+
+def _redirect_ok(uri: str) -> bool:
+    try:
+        u = urlparse(uri)
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    if u.scheme not in ("https", "http") or (u.scheme == "http" and host not in ("localhost", "127.0.0.1")):
+        return False
+    allowed = [h.strip() for h in os.environ.get("OUTDEV_REDIRECT_HOSTS", _DEFAULT_HOSTS).split(",") if h.strip()]
+    return any(host == h or host.endswith("." + h) for h in allowed)
+
+
+def _as_meta(request: Request) -> dict:
+    b = _base(request)
+    return {"issuer": b + PATH, "authorization_endpoint": f"{b}{PATH}/oauth/authorize",
+            "token_endpoint": f"{b}{PATH}/oauth/token", "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+            "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
+            "code_challenge_methods_supported": ["S256"], "scopes_supported": ["outdev"]}
+
+
+def _pr_meta(request: Request) -> dict:
+    b = _base(request)
+    return {"resource": b + PATH, "authorization_servers": [b + PATH], "scopes_supported": ["outdev"],
+            "bearer_methods_supported": ["header"], "resource_name": "Outstagram dev box"}
+
+
+@app.get("/.well-known/oauth-authorization-server" + PATH)
+@app.get(PATH + "/.well-known/oauth-authorization-server")
+async def as_meta(request: Request):
+    return JSONResponse(_as_meta(request))
+
+
+@app.get("/.well-known/oauth-protected-resource" + PATH)
+@app.get(PATH + "/.well-known/oauth-protected-resource")
+async def pr_meta(request: Request):
+    return JSONResponse(_pr_meta(request))
+
+
+@app.get(PATH + "/oauth/authorize")
+async def authorize(client_id: str = "", redirect_uri: str = "", response_type: str = "code", state: str = "",
+                    code_challenge: str = "", code_challenge_method: str = "S256", scope: str = ""):
+    cid, _ = _client()
+    if not cid or not hmac.compare_digest(client_id, cid):
+        return JSONResponse({"error": "invalid_client"}, status_code=400)
+    if not _redirect_ok(redirect_uri):
+        return JSONResponse({"error": "invalid_request", "error_description": "redirect_uri host not allowed"}, 400)
+    if response_type != "code":
+        return JSONResponse({"error": "unsupported_response_type"}, status_code=400)
+    if not code_challenge or code_challenge_method != "S256":
+        return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 required"}, 400)
+    code = _sign({"typ": "code", "ru": redirect_uri, "cc": code_challenge}, timedelta(minutes=5))
+    q = {"code": code, **({"state": state} if state else {})}
+    return RedirectResponse(f"{redirect_uri}{'&' if '?' in redirect_uri else '?'}{urlencode(q)}", status_code=302)
+
+
+@app.post(PATH + "/oauth/token")
+async def token(request: Request):
+    raw = (await request.body()).decode("utf-8", "replace")
+    if "application/json" in request.headers.get("content-type", ""):
+        data = json.loads(raw or "{}")
+    else:
+        data = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+    client_id, secret = str(data.get("client_id") or ""), str(data.get("client_secret") or "")
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("basic "):
+        try:
+            client_id, secret = base64.b64decode(auth[6:].strip()).decode().split(":", 1)
+        except (ValueError, UnicodeDecodeError):
+            pass
+    cid, csec = _client()
+    if not cid or not csec or not (hmac.compare_digest(client_id, cid) and hmac.compare_digest(secret, csec)):
+        return JSONResponse({"error": "invalid_client"}, status_code=401)
+    grant = str(data.get("grant_type") or "")
+    if grant == "authorization_code":
+        c = _verify(str(data.get("code") or ""), "code")
+        if not c:
+            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+        if data.get("redirect_uri") and data["redirect_uri"] != c["ru"]:
+            return JSONResponse({"error": "invalid_grant", "error_description": "redirect_uri mismatch"}, 400)
+        dig = base64.urlsafe_b64encode(hashlib.sha256(str(data.get("code_verifier") or "").encode()).digest())
+        if not hmac.compare_digest(dig.rstrip(b"=").decode(), c["cc"]):
+            return JSONResponse({"error": "invalid_grant", "error_description": "PKCE check failed"}, 400)
+    elif grant == "refresh_token":
+        if not _verify(str(data.get("refresh_token") or ""), "refresh"):
+            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    elif grant != "client_credentials":
+        return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
+    return JSONResponse({
+        "access_token": _sign({"typ": "access", "sub": client_id}, timedelta(minutes=ACCESS_MINUTES)),
+        "token_type": "Bearer", "expires_in": ACCESS_MINUTES * 60, "scope": "outdev",
+        "refresh_token": _sign({"typ": "refresh", "sub": client_id}, timedelta(days=REFRESH_DAYS)),
+    }, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/outdev/health")
+async def health():
+    return {"ok": True, "workspace": str(WORKSPACE), "jobs": len(_jobs)}
+
+
+# ------------------------------------------------------------------ sandbox helpers ------------------------
+
+def _jail(p: str | None, cwd: Path) -> Path:
+    raw = (p or ".").strip()
+    cand = Path(raw) if raw.startswith("/") else cwd / raw
+    if raw.startswith("~"):
+        cand = WORKSPACE / raw.lstrip("~/")
+    real = Path(os.path.realpath(cand))
+    if real != WORKSPACE and WORKSPACE not in real.parents:
+        raise ToolError(f"path is outside the workspace: {raw}")
+    if real == DEVMCP or DEVMCP in real.parents:
+        raise ToolError(".devmcp holds the scoped credentials and is not readable through tools")
+    return real
+
+
+def _rel(p: Path) -> str:
+    return "/" if p == WORKSPACE else "/" + str(p.relative_to(WORKSPACE))
+
+
+def _run_env(cwd: Path, extra: Optional[dict] = None) -> dict:
+    home = WORKSPACE / ".home"
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "TERM": "dumb",
+           "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "GIT_TERMINAL_PROMPT": "0",
+           "GIT_SSH_COMMAND": "/usr/local/bin/outdev-ssh",
+           "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONDONTWRITEBYTECODE": "1", "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+           "BUN_INSTALL_CACHE_DIR": str(home / ".bun-cache"), "npm_config_cache": str(home / ".npm")}
+    venv = _venv_for(cwd)
+    if venv:
+        env["VIRTUAL_ENV"] = str(venv)
+        env["PATH"] = f"{venv}/bin:" + env["PATH"]
+    env.update(extra or {})
+    return env
+
+
+def _repo_root(p: Path) -> Optional[Path]:
+    for d in [p, *p.parents]:
+        if d == WORKSPACE.parent:
+            return None
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def _venv_for(p: Path) -> Optional[Path]:
+    r = _repo_root(p)
+    return (r / ".venv") if r and (r / ".venv" / "bin" / "python").exists() else None
+
+
+RUNNER_SSH = Path("/run/outdev-ssh")
+
+
+def setup_runner() -> None:
+    """Runner home, git identity and per-repo deploy keys (copied from the root-only mount, owned by the runner)."""
+    home = WORKSPACE / ".home"
+    home.mkdir(exist_ok=True)
+    os.chown(home, RUN_UID, RUN_GID)
+    ident = Path("/secrets/gitconfig").read_text() if Path("/secrets/gitconfig").exists() else ""
+    gc = home / ".gitconfig"
+    gc.write_text(ident + "[safe]\n\tdirectory = *\n[pull]\n\tff = only\n"
+                  "[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n")
+    os.chown(gc, RUN_UID, RUN_GID)
+    RUNNER_SSH.mkdir(mode=0o700, exist_ok=True)
+    src = Path("/secrets/ssh")
+    if src.is_dir():
+        for f in src.iterdir():
+            d = RUNNER_SSH / f.name
+            shutil.copyfile(f, d)
+            os.chmod(d, 0o600)
+            os.chown(d, RUN_UID, RUN_GID)
+    os.chown(RUNNER_SSH, RUN_UID, RUN_GID)
+
+
+@app.on_event("startup")
+async def _startup():
+    setup_runner()
+
+
+def _demote():
+    os.umask(0o002)
+    os.setgroups([])
+    os.setgid(RUN_GID)
+    os.setuid(RUN_UID)
+    os.setsid()
+
+
+def _cap(s: str, n: int = MAX_OUT) -> str:
+    return s if len(s) <= n else s[: n // 2] + f"\n... [{len(s) - n} chars cut] ...\n" + s[-n // 2:]
+
+
+def _run(argv: list[str], cwd: Path, timeout: float = 120, stdin: str = "", env_extra: Optional[dict] = None,
+         as_runner: bool = True) -> dict:
+    try:
+        p = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=timeout,
+                           env=_run_env(cwd, env_extra) if as_runner else None,
+                           preexec_fn=_demote if as_runner else None)
+        return {"exit": p.returncode, "stdout": _cap(p.stdout), "stderr": _cap(p.stderr, 20_000)}
+    except subprocess.TimeoutExpired as e:
+        return {"exit": None, "timeout_s": timeout, "stdout": _cap(e.stdout or "" if isinstance(e.stdout, str) else ""),
+                "stderr": "timed out"}
+    except FileNotFoundError:
+        raise ToolError(f"not installed: {argv[0]}")
+
+
+def _fmt(r: dict) -> str:
+    head = f"exit={r.get('exit')}" + (f" (timed out after {r['timeout_s']}s)" if r.get("timeout_s") else "")
+    out = head + ("\n" + r["stdout"] if r.get("stdout") else "")
+    if r.get("stderr"):
+        out += "\n[stderr]\n" + r["stderr"]
+    return out
+
+
+def _chown(p: Path):
+    try:
+        os.chown(p, RUN_UID, RUN_GID)
+    except OSError:
+        pass
+
+
+def _start_job(kind: str, argv: list[str], cwd: Path, as_runner: bool, env: Optional[dict] = None) -> str:
+    jid = uuid.uuid4().hex[:10]
+    logp = Path("/tmp/outdev-jobs") / f"{jid}.log"
+    logp.parent.mkdir(exist_ok=True)
+    fh = open(logp, "w")
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, text=True,
+                            env=_run_env(cwd, env) if as_runner else {**os.environ, **(env or {})},
+                            preexec_fn=_demote if as_runner else os.setsid)
+    _jobs[jid] = {"id": jid, "kind": kind, "argv": argv, "cwd": _rel(cwd), "pid": proc.pid, "proc": proc,
+                  "log": str(logp), "started": datetime.now(timezone.utc).isoformat()}
+    return jid
+
+
+# ------------------------------------------------------------------ gcloud / db ----------------------------
+
+def _gcloud(args: list[str], timeout: float = 120) -> dict:
+    key = Path("/secrets/gcp-sa.json")
+    if not key.exists():
+        raise ToolError("GCP access is not set up yet: put a service-account key at .devmcp/gcloud/gcp-sa.json "
+                        "(see README: needs roles run.developer, cloudbuild.builds.editor, logging.viewer)")
+    env = {**os.environ, "CLOUDSDK_CONFIG": "/tmp/gcloud-config", "CLOUDSDK_CORE_PROJECT": GCP_PROJECT,
+           "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE": str(key), "CLOUDSDK_CORE_DISABLE_PROMPTS": "1"}
+    p = subprocess.run(["gcloud", *args], capture_output=True, text=True, timeout=timeout, env=env)
+    return {"exit": p.returncode, "stdout": _cap(p.stdout), "stderr": _cap(p.stderr, 10_000)}
+
+
+def _db(which: str, sql: str, params: Optional[list], write: bool, max_rows: int) -> str:
+    import psycopg
+    url = os.environ.get("POSTGRES_URL_STAGING" if which == "staging" else "POSTGRES_URL", "")
+    if not url:
+        raise ToolError(f"no DSN for {which}")
+    kw = {}
+    if Path("/secrets/root.crt").exists() and "sslrootcert" not in url:
+        kw["sslrootcert"] = "/secrets/root.crt"
+    with psycopg.connect(url, connect_timeout=15, **kw) as conn:
+        if not write:
+            conn.read_only = True
+        with conn.cursor() as cur:
+            cur.execute("SET statement_timeout = '60s'")
+            cur.execute(sql, params or None)
+            if cur.description is None:
+                if write:
+                    conn.commit()
+                return json.dumps({"rowcount": cur.rowcount, "committed": write})
+            cols = [d.name for d in cur.description]
+            rows = cur.fetchmany(max_rows + 1)
+            more = len(rows) > max_rows
+            if write:
+                conn.commit()
+            data = [dict(zip(cols, r)) for r in rows[:max_rows]]
+            return _cap(json.dumps({"columns": cols, "rows": data, "truncated": more}, default=str))
+
+
+# ------------------------------------------------------------------ tools ----------------------------------
+
+def _s(desc: str, props: Optional[dict] = None, req: Optional[list] = None) -> dict:
+    return {"description": desc, "inputSchema": {"type": "object", "properties": props or {}, "required": req or []}}
+
+
+_P = {"type": "string", "description": "Path (relative to the current directory, or /-rooted at the workspace)."}
+_CONFIRM = {"type": "boolean", "description": "Must be true: this action changes or deletes something."}
+_ARGV = {"type": "array", "items": {"type": "string"}}
+TOOLS: dict[str, dict] = {
+    "guide": _s("What this dev box is, the repos, conventions (commit to branches, PR, CI, then merge; prod deploys "
+                "from main) and the tool list. Read first."),
+    "pwd": _s("Current directory (per MCP session)."),
+    "cd": _s("Change the current directory.", {"path": _P}, ["path"]),
+    "ls": _s("List a directory: type, size, modified, name. Hidden files with all=true.",
+             {"path": _P, "all": {"type": "boolean"}}),
+    "find_files": _s("Find files by glob under a directory (e.g. '**/*.dart'), skipping .git/node_modules/.venv/build.",
+                     {"pattern": {"type": "string"}, "path": _P, "limit": {"type": "integer"}}, ["pattern"]),
+    "grep": _s("ripgrep: search file contents (regex). Returns file:line:text.",
+               {"pattern": {"type": "string"}, "path": _P, "glob": {"type": "string"},
+                "ignore_case": {"type": "boolean"}, "context": {"type": "integer"}, "max_count": {"type": "integer"}},
+               ["pattern"]),
+    "gitignored": _s("Files and folders git ignores under a path (git status --ignored).", {"path": _P}),
+    "show_file_content": _s("Show a file with line numbers, whole or a line range (start_line..end_line, 1-based).",
+                            {"path": _P, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
+                            ["path"]),
+    "file_info": _s("Size, line count, type, permissions, modified time, git status and last commit of a path.",
+                    {"path": _P}, ["path"]),
+    "edit_file": _s("Replace old_str with new_str in a file (exact text; must occur once unless replace_all).",
+                    {"path": _P, "old_str": {"type": "string"}, "new_str": {"type": "string"},
+                     "replace_all": {"type": "boolean"}}, ["path", "old_str", "new_str"]),
+    "write_file": _s("Create a file (or overwrite with overwrite=true).",
+                     {"path": _P, "content": {"type": "string"}, "overwrite": {"type": "boolean"}},
+                     ["path", "content"]),
+    "make_dir": _s("Create a directory (with parents).", {"path": _P}, ["path"]),
+    "move": _s("Move/rename a file or folder inside the workspace.", {"src": _P, "dst": _P}, ["src", "dst"]),
+    "delete": _s("Delete a file or folder (recursive). [destructive]", {"path": _P, "confirm": _CONFIRM},
+                 ["path", "confirm"]),
+    "diff": _s("Unified diff of two files, or `git diff` of a path when only path_a is given.",
+               {"path_a": _P, "path_b": _P}, ["path_a"]),
+    "git": _s("Run git in the current directory, e.g. args=['status'], ['checkout','-b','fix/x'], ['commit','-am','msg'], "
+              "['push','-u','origin','HEAD']. Commits use the owner's identity; pushes use per-repo deploy keys. "
+              "Force-push, reset --hard, clean -f, branch -D need confirm=true.",
+              {"args": _ARGV, "confirm": {"type": "boolean"}}, ["args"]),
+    "gh_pr": _s("GitHub pull requests through the API is not wired here; open PRs from the laptop or via a link. "
+                "This tool returns the compare URL for the current branch.", {}),
+    "awk": _s("Run awk (no shell). files are paths; or give stdin.",
+              {"program": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}},
+               "stdin": {"type": "string"}}, ["program"]),
+    "sed": _s("Run sed (no shell). in_place=true edits the files.",
+              {"script": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}},
+               "in_place": {"type": "boolean"}, "stdin": {"type": "string"}}, ["script"]),
+    "pipe_commands": _s("Run a pipeline without a shell: commands=[['git','log','--oneline'],['head','-5']]. "
+                        "Allowed programs: " + "PLACEHOLDER", {"commands": {"type": "array", "items": _ARGV},
+                                                              "stdin": {"type": "string"}, "timeout_s": {"type": "number"}},
+                        ["commands"]),
+    "run_python_file": _s("Run a Python file (the repo's .venv if it has one). Long runs: background=true, then "
+                          "job_status.", {"path": _P, "args": _ARGV, "stdin": {"type": "string"},
+                                          "timeout_s": {"type": "number"}, "background": {"type": "boolean"}}, ["path"]),
+    "install_python_package": _s("pip install into the current repo's .venv (created on first use). packages=['x==1'] "
+                                 "or requirements='requirements.txt'.",
+                                 {"packages": _ARGV, "requirements": {"type": "string"}}),
+    "install_js_package": _s("Install JS packages in the current folder: bun if it has bun.lock, else npm. Empty "
+                             "packages = install from the lockfile.", {"packages": _ARGV, "dev": {"type": "boolean"}}),
+    "run_tests": _s("Run a repo's tests in the background: kind='pytest' (args = test paths), 'python-module' "
+                    "(args = ['outstagram.tests.test_x']), 'bun', 'npm'. Returns a job id.",
+                    {"kind": {"type": "string", "enum": ["pytest", "python-module", "bun", "npm"]}, "args": _ARGV},
+                    ["kind"]),
+    "job_status": _s("A background job: state, exit code and the log tail (lines, default 80).",
+                     {"job_id": {"type": "string"}, "lines": {"type": "integer"}}, ["job_id"]),
+    "list_jobs": _s("Background jobs started by this server."),
+    "kill_job": _s("Stop a background job this server started.", {"job_id": {"type": "string"}}, ["job_id"]),
+    "tail_log": _s("Last N lines of a file in the workspace.", {"path": _P, "lines": {"type": "integer"}}, ["path"]),
+    "memory_left": _s("Box memory (free/available) and swap."),
+    "storage_left": _s("Disk free on the box and the workspace size per folder."),
+    "env_keys": _s("Names of variables in .env-style files under a path, with an 8-char sha256 fingerprint per value "
+                   "(never the value). Also lists what the tools' environment provides.", {"path": _P}),
+    "http_get": _s("GET an https URL (health checks, public APIs); returns status, headers subset and up to 20k chars.",
+                   {"url": {"type": "string"}}, ["url"]),
+    "run_db_query": _s("SQL on the PROD Postgres (Supabase). Read-only unless write=true (then confirm=true and say "
+                       "what was backed up first). Tables: \"user\" (quoted), post, studygroup, ... ",
+                       {"sql": {"type": "string"}, "params": {"type": "array"}, "write": {"type": "boolean"},
+                        "confirm": {"type": "boolean"}, "max_rows": {"type": "integer"}}, ["sql"]),
+    "run_db_query_staging": _s("Same as run_db_query on the STAGING database.",
+                               {"sql": {"type": "string"}, "params": {"type": "array"}, "write": {"type": "boolean"},
+                                "confirm": {"type": "boolean"}, "max_rows": {"type": "integer"}}, ["sql"]),
+    "redeploy_outstagram_gcp_service": _s("Deploy PROD outsie: runs the Cloud Build trigger on main (same as a push "
+                                          "to main). [destructive] Returns a job id; follow with job_status.",
+                                          {"confirm": _CONFIRM}, ["confirm"]),
+    "redeploy_outstagram_gcp_service_staging": _s("Deploy outsie-staging from a branch of outstagram-server "
+                                                  "(gcloud run deploy --source). Background job.",
+                                                  {"branch": {"type": "string"}, "confirm": _CONFIRM}, ["confirm"]),
+    "service_status": _s("Cloud Run service: latest revision, traffic split, URL, image, last deploy time.",
+                         {"env": {"type": "string", "enum": ["prod", "staging"]}}),
+    "cloud_run_logs": _s("Recent Cloud Run logs (newest first). severity e.g. ERROR; text filters the message.",
+                         {"env": {"type": "string", "enum": ["prod", "staging"]}, "limit": {"type": "integer"},
+                          "severity": {"type": "string"}, "text": {"type": "string"},
+                          "since_minutes": {"type": "integer"}}),
+    "rollback_service": _s("Send 100% traffic to an earlier revision. [destructive]",
+                           {"env": {"type": "string", "enum": ["prod", "staging"]}, "revision": {"type": "string"},
+                            "confirm": _CONFIRM}, ["env", "revision", "confirm"]),
+    "build_status": _s("Recent Cloud Build builds (status, trigger, commit, duration).",
+                       {"limit": {"type": "integer"}}),
+}
+
+PIPE_ALLOWED = {"git", "grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "awk", "sed", "jq", "cat",
+                "ls", "find", "xargs", "diff", "python", "python3", "node", "bun", "npm", "npx", "tee", "date", "du",
+                "stat", "file", "echo", "printf", "basename", "dirname", "realpath", "comm", "paste", "column", "nl",
+                "seq", "md5sum", "sha256sum", "base64", "gzip", "zcat", "tar", "unzip", "curl", "pytest", "ruff"}
+TOOLS["pipe_commands"]["description"] = TOOLS["pipe_commands"]["description"].replace(
+    "PLACEHOLDER", ", ".join(sorted(PIPE_ALLOWED)) + ". Paths must stay in the workspace.")
+DESTRUCTIVE = {"delete", "redeploy_outstagram_gcp_service", "redeploy_outstagram_gcp_service_staging",
+               "rollback_service"}
+_GIT_DANGER = [("push", "--force"), ("push", "-f"), ("push", "--force-with-lease"), ("reset", "--hard"),
+               ("clean", "-f"), ("clean", "-fd"), ("clean", "-fdx"), ("branch", "-D"), ("push", "--delete")]
+
+
+GUIDE = f"""Outstagram dev box (agentcyto Oracle box), workspace {WORKSPACE} (shown here as /).
+Repos: /outstagram-server (FastAPI 'outsie', private), /outstagram-mobile (Flutter app), /outstagram-web (Vite/React),
+/pariksha (admin web). Each repo's AGENTS.md / README is the source of truth for its conventions.
+Rules: work on a branch, push, open a PR (gh_pr gives the link), let CI pass, merge; main of outstagram-server deploys
+prod automatically (Cloud Build trigger). Staging is deployed by hand (redeploy_outstagram_gcp_service_staging).
+Never print secrets; env_keys shows names + fingerprints only. Back up before any write to prod data.
+Credentials are scoped to this folder (.devmcp, not readable through tools): per-repo deploy keys, a GCP service
+account, the DB DSNs. Programs you run get none of them.
+Typical loop: cd /outstagram-server -> git ['checkout','-b','fix/x'] -> grep/show_file_content -> edit_file ->
+install_python_package (once) -> run_tests -> git commit/push -> gh_pr.
+Tools: {", ".join(TOOLS)}"""
+
+
+def _confirm(name: str, a: dict):
+    if name in DESTRUCTIVE and a.get("confirm") is not True:
+        raise ToolError("destructive tool: call again with confirm=true")
+
+
+def _check_argv_paths(argv: list[str], cwd: Path):
+    for x in argv[1:]:
+        if x.startswith("/") or x.startswith("~") or ".." in Path(x).parts:
+            if x.startswith("-") and "=" not in x:
+                continue
+            val = x.split("=", 1)[1] if x.startswith("-") and "=" in x else x
+            if val.startswith(("/", "~")) or ".." in Path(val).parts:
+                if val.startswith("/") and Path(os.path.realpath(val)).is_relative_to(WORKSPACE) and \
+                        not Path(os.path.realpath(val)).is_relative_to(DEVMCP):
+                    continue
+                if not val.startswith(("/", "~")):
+                    _jail(val, cwd)
+                    continue
+                raise ToolError(f"argument points outside the workspace: {x}")
+
+
+async def call_tool(session: str, name: str, a: dict) -> str:
+    cwd = _cwd.get(session, WORKSPACE)
+    if not cwd.exists():
+        cwd = WORKSPACE
+    _confirm(name, a)
+    if name == "guide":
+        return GUIDE
+    if name == "pwd":
+        return _rel(cwd)
+    if name == "cd":
+        p = _jail(a["path"], cwd)
+        if not p.is_dir():
+            raise ToolError("not a directory")
+        _cwd[session] = p
+        return _rel(p)
+    if name == "ls":
+        p = _jail(a.get("path"), cwd)
+        if not p.is_dir():
+            raise ToolError("not a directory")
+        rows = []
+        for e in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+            if (e.name.startswith(".") and not a.get("all")) or e == DEVMCP:
+                continue
+            st = e.lstat()
+            kind = "l" if e.is_symlink() else "d" if e.is_dir() else "f"
+            rows.append(f"{kind} {st.st_size:>10} {datetime.fromtimestamp(st.st_mtime):%Y-%m-%d %H:%M} {e.name}"
+                        + ("/" if kind == "d" else ""))
+        return _rel(p) + "\n" + ("\n".join(rows) or "(empty)")
+    if name == "find_files":
+        base = _jail(a.get("path"), cwd)
+        skip = {".git", "node_modules", ".venv", "build", ".dart_tool", "dist", "__pycache__", ".devmcp"}
+        out, lim = [], int(a.get("limit") or 500)
+        for f in base.glob(a["pattern"]):
+            if skip & set(f.relative_to(base).parts):
+                continue
+            out.append(_rel(f))
+            if len(out) >= lim:
+                break
+        return "\n".join(out) or "(no match)"
+    if name == "grep":
+        base = _jail(a.get("path"), cwd)
+        argv = ["rg", "-n", "--no-heading", "--color", "never", "-g", "!.devmcp", "-m", str(int(a.get("max_count") or 50))]
+        if a.get("ignore_case"):
+            argv.append("-i")
+        if a.get("context"):
+            argv += ["-C", str(int(a["context"]))]
+        if a.get("glob"):
+            argv += ["-g", a["glob"]]
+        argv += ["-e", a["pattern"], str(base)]
+        r = _run(argv, cwd, 60)
+        return _cap(r["stdout"].replace(str(WORKSPACE), "")) or ("(no match)" if r["exit"] == 1 else _fmt(r))
+    if name == "gitignored":
+        p = _jail(a.get("path"), cwd)
+        r = _run(["git", "status", "--ignored", "--porcelain", "--untracked-files=normal", "--", str(p)], p if p.is_dir() else p.parent, 60)
+        lines = [ln[3:] for ln in r["stdout"].splitlines() if ln.startswith("!! ")]
+        return "\n".join(lines) or ("(nothing ignored)" if r["exit"] == 0 else _fmt(r))
+    if name == "show_file_content":
+        p = _jail(a["path"], cwd)
+        if not p.is_file():
+            raise ToolError("not a file")
+        if p.stat().st_size > 20_000_000:
+            raise ToolError("file over 20 MB: use start_line/end_line with tail_log or grep")
+        lines = p.read_text("utf-8", errors="replace").splitlines()
+        s = max(1, int(a.get("start_line") or 1))
+        e = min(len(lines), int(a.get("end_line") or len(lines)))
+        body = "\n".join(f"{i:>6}\t{lines[i - 1]}" for i in range(s, e + 1))
+        return _cap(f"{_rel(p)} ({len(lines)} lines, showing {s}-{e})\n{body}")
+    if name == "file_info":
+        p = _jail(a["path"], cwd)
+        st = p.stat()
+        info = {"path": _rel(p), "type": "dir" if p.is_dir() else "file", "bytes": st.st_size,
+                "mode": oct(st.st_mode & 0o777), "owner": st.st_uid,
+                "modified": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()}
+        if p.is_file():
+            try:
+                info["lines"] = p.read_bytes().count(b"\n")
+            except OSError:
+                pass
+            info["mime"] = _run(["file", "-b", "--mime-type", str(p)], p.parent, 10)["stdout"].strip()
+        d = p if p.is_dir() else p.parent
+        if _repo_root(d):
+            info["git_status"] = _run(["git", "status", "--short", "--", str(p)], d, 20)["stdout"].strip() or "clean"
+            info["last_commit"] = _run(["git", "log", "-1", "--format=%h %cr %an: %s", "--", str(p)], d, 20)["stdout"].strip()
+        return json.dumps(info, indent=1)
+    if name == "edit_file":
+        p = _jail(a["path"], cwd)
+        text = p.read_text("utf-8")
+        n = text.count(a["old_str"])
+        if n == 0:
+            raise ToolError("old_str not found (it must match exactly, including whitespace)")
+        if n > 1 and not a.get("replace_all"):
+            raise ToolError(f"old_str occurs {n} times: add context or set replace_all=true")
+        p.write_text(text.replace(a["old_str"], a["new_str"]), "utf-8")
+        return f"edited {_rel(p)}: {n} replacement(s)"
+    if name == "write_file":
+        p = _jail(a["path"], cwd)
+        if p.exists() and not a.get("overwrite"):
+            raise ToolError("file exists: set overwrite=true")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(a["content"], "utf-8")
+        _chown(p)
+        return f"wrote {_rel(p)} ({len(a['content'])} chars)"
+    if name == "make_dir":
+        p = _jail(a["path"], cwd)
+        p.mkdir(parents=True, exist_ok=True)
+        _chown(p)
+        return f"made {_rel(p)}"
+    if name == "move":
+        s, d = _jail(a["src"], cwd), _jail(a["dst"], cwd)
+        if s in (WORKSPACE,) or s.parent == WORKSPACE and (s / ".git").exists():
+            raise ToolError("refusing to move a top-level repo")
+        shutil.move(str(s), str(d))
+        return f"moved {_rel(s)} -> {_rel(d)}"
+    if name == "delete":
+        p = _jail(a["path"], cwd)
+        if p == WORKSPACE or (p.parent == WORKSPACE and (p / ".git").exists()):
+            raise ToolError("refusing to delete the workspace or a whole repo")
+        shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+        return f"deleted {_rel(p)}"
+    if name == "diff":
+        pa = _jail(a["path_a"], cwd)
+        if a.get("path_b"):
+            pb = _jail(a["path_b"], cwd)
+            d = difflib.unified_diff(pa.read_text("utf-8", "replace").splitlines(), pb.read_text("utf-8", "replace").splitlines(),
+                                     _rel(pa), _rel(pb), lineterm="")
+            return _cap("\n".join(d)) or "(identical)"
+        r = _run(["git", "diff", "--", str(pa)], pa if pa.is_dir() else pa.parent, 60)
+        return _cap(r["stdout"]) or "(no changes)"
+    if name == "git":
+        args = [str(x) for x in a.get("args") or []]
+        if not args:
+            raise ToolError("args required, e.g. ['status']")
+        if any(x.startswith(("-c", "--exec-path", "--git-dir", "--work-tree", "--upload-pack", "--receive-pack"))
+               for x in args[:1]) or any(x.startswith(("--upload-pack", "--receive-pack", "--exec=")) for x in args):
+            raise ToolError("git option not allowed here")
+        if any(args[0] == c and f in args for c, f in _GIT_DANGER) and a.get("confirm") is not True:
+            raise ToolError("destructive git command: call again with confirm=true")
+        if args[0] == "config" and any(k in " ".join(args) for k in ("sshCommand", "include", "hooksPath", "url.")):
+            raise ToolError("that git config key is managed by the box")
+        _check_argv_paths(["git", *args], cwd)
+        return _fmt(_run(["git", *args], cwd, 300))
+    if name == "gh_pr":
+        root = _repo_root(cwd)
+        if not root:
+            raise ToolError("not inside a repo")
+        br = _run(["git", "branch", "--show-current"], root, 10)["stdout"].strip()
+        url = _run(["git", "remote", "get-url", "origin"], root, 10)["stdout"].strip()
+        m = re.search(r"github\.com[:/](.+?)(?:\.git)?$", url)
+        return f"https://github.com/{m.group(1)}/compare/main...{br}?expand=1" if m else "unknown remote"
+    if name == "awk":
+        files = [str(_jail(f, cwd)) for f in a.get("files") or []]
+        return _fmt(_run(["awk", a["program"], *files], cwd, 60, a.get("stdin") or ""))
+    if name == "sed":
+        files = [str(_jail(f, cwd)) for f in a.get("files") or []]
+        if a.get("in_place") and not files:
+            raise ToolError("in_place needs files")
+        if re.search(r"(^|[;\n}])\s*[0-9,$/]*\s*[ewWr]\b|/[ew]\s*($|;)", a["script"]):
+            raise ToolError("sed e/w/r commands are not allowed")
+        return _fmt(_run(["sed", *(["-i"] if a.get("in_place") else []), a["script"], *files], cwd, 60, a.get("stdin") or ""))
+    if name == "pipe_commands":
+        cmds = a["commands"]
+        if not cmds or len(cmds) > 8:
+            raise ToolError("1-8 commands")
+        for c in cmds:
+            if not c or Path(c[0]).name not in PIPE_ALLOWED or "/" in c[0]:
+                raise ToolError(f"program not allowed: {c[:1]}")
+            _check_argv_paths(c, cwd)
+        timeout = min(float(a.get("timeout_s") or 120), 600)
+        env = _run_env(cwd)
+        procs, prev = [], None
+        try:
+            for i, c in enumerate(cmds):
+                p = subprocess.Popen(c, cwd=cwd, env=env, preexec_fn=_demote, text=True,
+                                     stdin=prev.stdout if prev else subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE)
+                if prev:
+                    prev.stdout.close()
+                procs.append(p)
+                prev = p
+            first = procs[0]
+            if len(procs) > 1 and first.stdin:
+                if a.get("stdin"):
+                    first.stdin.write(a["stdin"])
+                first.stdin.close()
+                out, err = procs[-1].communicate(timeout=timeout)
+            else:
+                out, err = procs[-1].communicate(input=a.get("stdin") or "", timeout=timeout)
+            errs = "".join((p.stderr.read() if p.stderr and p is not procs[-1] else "") for p in procs)
+            for p in procs:
+                p.wait(5)
+            return _fmt({"exit": [p.returncode for p in procs], "stdout": _cap(out), "stderr": _cap(errs + (err or ""), 10_000)})
+        except subprocess.TimeoutExpired:
+            for p in procs:
+                p.kill()
+            return f"timed out after {timeout}s"
+    if name == "run_python_file":
+        p = _jail(a["path"], cwd)
+        venv = _venv_for(p.parent)
+        py = str(venv / "bin" / "python") if venv else "python3"
+        argv = [py, str(p), *[str(x) for x in a.get("args") or []]]
+        if a.get("background"):
+            return json.dumps({"job_id": _start_job("python", argv, cwd, True)})
+        return _fmt(_run(argv, cwd, min(float(a.get("timeout_s") or 300), 900), a.get("stdin") or ""))
+    if name == "install_python_package":
+        root = _repo_root(cwd)
+        if not root:
+            raise ToolError("cd into a repo first (the venv is per repo: <repo>/.venv)")
+        if not (root / ".venv" / "bin" / "python").exists():
+            r = _run(["python3", "-m", "venv", str(root / ".venv")], root, 300)
+            if r["exit"] != 0:
+                return _fmt(r)
+        pip = [str(root / ".venv" / "bin" / "pip"), "install", "-q"]
+        if a.get("requirements"):
+            pip += ["-r", str(_jail(a["requirements"], cwd))]
+        pip += [str(x) for x in a.get("packages") or []]
+        if len(pip) == 3:
+            raise ToolError("give packages or requirements")
+        r = _run(pip, root, 900)
+        return _fmt(r) + f"\n(venv: {_rel(root / '.venv')})"
+    if name == "install_js_package":
+        bun = (cwd / "bun.lock").exists() or (cwd / "bun.lockb").exists()
+        pk = [str(x) for x in a.get("packages") or []]
+        if bun:
+            argv = ["bun", "add", *(["-d"] if a.get("dev") else []), *pk] if pk else ["bun", "install"]
+        else:
+            argv = ["npm", "install", *(["--save-dev"] if a.get("dev") and pk else []), *pk]
+        return _fmt(_run(argv, cwd, 900))
+    if name == "run_tests":
+        root = _repo_root(cwd) or cwd
+        args = [str(x) for x in a.get("args") or []]
+        venv = _venv_for(root)
+        py = str(venv / "bin" / "python") if venv else "python3"
+        kind = a["kind"]
+        if kind == "pytest":
+            argv, run_cwd = [py, "-m", "pytest", "-q", *args], root
+        elif kind == "python-module":
+            argv, run_cwd = [py, "-m", *args], root.parent  # outstagram-server tests run as outstagram.tests.x
+        elif kind == "bun":
+            argv, run_cwd = ["bun", "test", *args], root
+        else:
+            argv, run_cwd = ["npm", "test", "--", *args], root
+        return json.dumps({"job_id": _start_job("tests", argv, run_cwd, True)})
+    if name in ("job_status", "kill_job"):
+        j = _jobs.get(a["job_id"])
+        if not j:
+            raise ToolError("unknown job (jobs are kept until the server restarts)")
+        if name == "kill_job":
+            try:
+                os.killpg(j["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            return "sent SIGTERM"
+        rc = j["proc"].poll()
+        n = int(a.get("lines") or 80)
+        tail = Path(j["log"]).read_text("utf-8", "replace").splitlines()[-n:]
+        return json.dumps({k: v for k, v in j.items() if k not in ("proc",)} |
+                          {"state": "running" if rc is None else "done", "exit": rc}, default=str) + "\n" + _cap("\n".join(tail))
+    if name == "list_jobs":
+        return json.dumps([{"id": j["id"], "kind": j["kind"], "started": j["started"],
+                            "state": "running" if j["proc"].poll() is None else f"exit {j['proc'].poll()}"}
+                           for j in _jobs.values()], indent=1) or "[]"
+    if name == "tail_log":
+        p = _jail(a["path"], cwd)
+        return _fmt(_run(["tail", "-n", str(int(a.get("lines") or 100)), str(p)], cwd, 20))
+    if name == "memory_left":
+        mi = {ln.split(":")[0]: int(ln.split()[1]) for ln in Path("/proc/meminfo").read_text().splitlines()}
+        g = lambda k: round(mi.get(k, 0) / 1048576, 2)  # noqa: E731
+        return json.dumps({"total_gb": g("MemTotal"), "available_gb": g("MemAvailable"), "free_gb": g("MemFree"),
+                           "swap_free_gb": g("SwapFree"), "swap_total_gb": g("SwapTotal")})
+    if name == "storage_left":
+        du = shutil.disk_usage(WORKSPACE)
+        sizes = _run(["du", "-sh", "--exclude=.devmcp", *[str(p) for p in sorted(WORKSPACE.iterdir()) if p != DEVMCP]],
+                     WORKSPACE, 120)["stdout"]
+        return json.dumps({"disk_total_gb": round(du.total / 1e9, 1), "disk_free_gb": round(du.free / 1e9, 1),
+                           "disk_used_pct": round(100 * du.used / du.total, 1)}) + "\n" + sizes.replace(str(WORKSPACE), "")
+    if name == "env_keys":
+        base = _jail(a.get("path"), cwd)
+        out = []
+        files = [base] if base.is_file() else [f for f in base.rglob("*") if f.is_file() and re.search(
+            r"(^\.env|\.env$|^env\.|\.env\.|secrets?\.)", f.name) and not ({"node_modules", ".git", ".venv"} & set(f.parts))]
+        for f in files[:50]:
+            try:
+                for ln in f.read_text("utf-8", "replace").splitlines():
+                    m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)", ln)
+                    if m:
+                        v = m.group(2).strip().strip('"').strip("'")
+                        out.append(f"{_rel(f)}  {m.group(1)}  len={len(v)} fp={hashlib.sha256(v.encode()).hexdigest()[:8]}")
+            except OSError:
+                pass
+        provided = "Tool environment: PATH, HOME, LANG, VIRTUAL_ENV (repo .venv). No secrets are passed to programs; " \
+                   "DB, GCP and git credentials are used only by their fixed tools."
+        return "\n".join(out or ["(no env files)"]) + "\n" + provided
+    if name == "http_get":
+        u = urlparse(a["url"])
+        if u.scheme != "https":
+            raise ToolError("https only")
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "outdev-mcp/1.0"}) as c:
+            r = await c.get(a["url"])
+        keep = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "server", "cache-control", "location")}
+        return f"HTTP {r.status_code}\n{json.dumps(keep)}\n{_cap(r.text, 20_000)}"
+    if name in ("run_db_query", "run_db_query_staging"):
+        write = bool(a.get("write"))
+        if write and a.get("confirm") is not True:
+            raise ToolError("write=true needs confirm=true (and a backup of what you change first)")
+        which = "staging" if name.endswith("staging") else "prod"
+        return await asyncio.to_thread(_db, which, a["sql"], a.get("params"), write, min(int(a.get("max_rows") or 200), 2000))
+    if name == "service_status":
+        svc = SERVICES[a.get("env") or "prod"]
+        r = await asyncio.to_thread(_gcloud, ["run", "services", "describe", svc, "--region", GCP_REGION, "--format=json"])
+        if r["exit"] != 0:
+            return _fmt(r)
+        d = json.loads(r["stdout"])
+        st = d.get("status", {})
+        return json.dumps({"service": svc, "url": st.get("url"), "latest_ready": st.get("latestReadyRevisionName"),
+                           "traffic": st.get("traffic"), "image": d["spec"]["template"]["spec"]["containers"][0]["image"],
+                           "conditions": [(c.get("type"), c.get("status"), c.get("lastTransitionTime"))
+                                          for c in st.get("conditions", [])]}, indent=1)
+    if name == "cloud_run_logs":
+        svc = SERVICES[a.get("env") or "prod"]
+        f = f'resource.type="cloud_run_revision" AND resource.labels.service_name="{svc}"'
+        if a.get("severity"):
+            f += f' AND severity>={re.sub(r"[^A-Z]", "", a["severity"].upper())}'
+        if a.get("text"):
+            f += f' AND textPayload:"{a["text"].replace(chr(34), "")}"'
+        r = await asyncio.to_thread(_gcloud, ["logging", "read", f, f"--freshness={int(a.get('since_minutes') or 60)}m",
+                                              f"--limit={min(int(a.get('limit') or 50), 500)}",
+                                              "--format=value(timestamp,severity,httpRequest.status,httpRequest.requestUrl,textPayload)"], 90)
+        return _fmt(r)
+    if name == "rollback_service":
+        svc = SERVICES[a["env"]]
+        rev = re.sub(r"[^a-z0-9-]", "", a["revision"])
+        return _fmt(await asyncio.to_thread(_gcloud, ["run", "services", "update-traffic", svc, "--region", GCP_REGION,
+                                                       f"--to-revisions={rev}=100"], 300))
+    if name == "build_status":
+        return _fmt(await asyncio.to_thread(_gcloud, ["builds", "list", "--region", GCP_REGION,
+                                                       f"--limit={min(int(a.get('limit') or 5), 30)}",
+                                                       "--format=table(id.slice(0:8),status,createTime,duration,"
+                                                       "substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"]))
+    if name == "redeploy_outstagram_gcp_service":
+        _gcloud(["config", "list"], 30) if Path("/secrets/gcp-sa.json").exists() else _gcloud([])
+        argv = ["gcloud", "builds", "triggers", "run", PROD_TRIGGER, "--branch=main", f"--region={GCP_REGION}"]
+        return json.dumps({"job_id": _start_job("deploy-prod", argv, WORKSPACE, False, _gcloud_env()),
+                           "note": "follow with job_status, then build_status / service_status"})
+    if name == "redeploy_outstagram_gcp_service_staging":
+        _gcloud(["config", "list"], 30)
+        branch = re.sub(r"[^A-Za-z0-9._/-]", "", a.get("branch") or "main")
+        src = WORKSPACE / ".home" / "staging-src"
+        shutil.rmtree(src, ignore_errors=True)
+        r = _run(["git", "-C", str(SERVER_REPO), "fetch", "-q", "origin", branch], SERVER_REPO, 120)
+        if r["exit"] != 0:
+            return _fmt(r)
+        r = _run(["git", "-C", str(SERVER_REPO), "worktree", "add", "-f", "--detach", str(src), f"origin/{branch}"],
+                 SERVER_REPO, 120)
+        if r["exit"] != 0:
+            return _fmt(r)
+        argv = ["sh", "-c", f"gcloud run deploy outsie-staging --source {shlex.quote(str(src))} --region {GCP_REGION} "
+                            f"--port 8671 --quiet; rc=$?; git -C {shlex.quote(str(SERVER_REPO))} worktree remove -f "
+                            f"{shlex.quote(str(src))}; exit $rc"]
+        return json.dumps({"job_id": _start_job("deploy-staging", argv, WORKSPACE, False, _gcloud_env()),
+                           "branch": branch, "note": "takes ~5-8 min; follow with job_status"})
+    raise ToolError(f"unknown tool: {name}")
+
+
+def _gcloud_env() -> dict:
+    return {"CLOUDSDK_CONFIG": "/tmp/gcloud-config", "CLOUDSDK_CORE_PROJECT": GCP_PROJECT,
+            "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE": "/secrets/gcp-sa.json", "CLOUDSDK_CORE_DISABLE_PROMPTS": "1"}
+
+
+# ------------------------------------------------------------------ JSON-RPC --------------------------------
+
+def _rpc(id_, result=None, error=None):
+    return {"jsonrpc": "2.0", "id": id_, **({"error": error} if error else {"result": result})}
+
+
+def _tool_defs() -> list[dict]:
+    out = []
+    for n, t in TOOLS.items():
+        d = {"name": n, **t}
+        if n in DESTRUCTIVE:
+            d["annotations"] = {"destructiveHint": True}
+        out.append(d)
+    return out
+
+
+@app.get(PATH)
+async def mcp_get():
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@app.post(PATH)
+async def mcp(request: Request):
+    authz = request.headers.get("authorization") or ""
+    claims = _verify(authz[7:].strip(), "access") if authz.lower().startswith("bearer ") else None
+    if not claims:
+        b = _base(request)
+        return JSONResponse({"error": "unauthorized"}, status_code=401, headers={
+            "WWW-Authenticate": f'Bearer resource_metadata="{b}/.well-known/oauth-protected-resource{PATH}"'})
+    session = request.headers.get("mcp-session-id") or claims.get("sub", "default")
+    try:
+        body = json.loads(await request.body())
+    except ValueError:
+        return JSONResponse(_rpc(None, error={"code": -32700, "message": "parse error"}), status_code=400)
+    batch = body if isinstance(body, list) else [body]
+    out, new_session = [], None
+    for m in batch:
+        mid, method, params = m.get("id"), m.get("method"), m.get("params") or {}
+        if mid is None:
+            continue
+        if method == "initialize":
+            new_session = uuid.uuid4().hex
+            out.append(_rpc(mid, {"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": False}},
+                                  "serverInfo": {"name": "outstagram-dev", "version": "1.0"},
+                                  "instructions": "Call `guide` first. Everything is jailed to the Outstagram workspace."}))
+        elif method == "ping":
+            out.append(_rpc(mid, {}))
+        elif method == "tools/list":
+            out.append(_rpc(mid, {"tools": _tool_defs()}))
+        elif method == "tools/call":
+            name, args = params.get("name"), params.get("arguments") or {}
+            t0 = time.time()
+            try:
+                text, err = await call_tool(session, name, args), False
+            except ToolError as e:
+                text, err = f"error: {e}", True
+            except Exception as e:  # noqa: BLE001
+                text, err = f"error: {type(e).__name__}: {e}", True
+            print(json.dumps({"tool": name, "ok": not err, "ms": int((time.time() - t0) * 1000), "session": session[:8]}),
+                  flush=True)
+            out.append(_rpc(mid, {"content": [{"type": "text", "text": text}], "isError": err}))
+        else:
+            out.append(_rpc(mid, error={"code": -32601, "message": f"method not found: {method}"}))
+    if not out:
+        return Response(status_code=202)
+    headers = {"Mcp-Session-Id": new_session} if new_session else {}
+    return JSONResponse(out if isinstance(body, list) else out[0], headers=headers)
