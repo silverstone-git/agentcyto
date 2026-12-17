@@ -33,7 +33,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, unquote_plus, urlencode, urlparse
 
 import httpx
 import jwt
@@ -166,7 +166,10 @@ async def token(request: Request):
     auth = request.headers.get("authorization") or ""
     if auth.lower().startswith("basic "):
         try:
-            client_id, secret = base64.b64decode(auth[6:].strip()).decode().split(":", 1)
+            # RFC 6749 §2.3.1: id and secret are form-encoded before base64. Split on the LAST colon so a raw ':'
+            # in the client id (this one has one) still works, then decode.
+            raw_id, raw_secret = base64.b64decode(auth[6:].strip()).decode().rsplit(":", 1)
+            client_id, secret = unquote_plus(raw_id), unquote_plus(raw_secret)
         except (ValueError, UnicodeDecodeError):
             pass
     cid, csec = _client()
