@@ -162,19 +162,21 @@ async def token(request: Request):
         data = json.loads(raw or "{}")
     else:
         data = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
-    client_id, secret = str(data.get("client_id") or ""), str(data.get("client_secret") or "")
+    pairs = [(str(data.get("client_id") or ""), str(data.get("client_secret") or ""))]
     auth = request.headers.get("authorization") or ""
     if auth.lower().startswith("basic "):
         try:
-            # RFC 6749 §2.3.1: id and secret are form-encoded before base64. Split on the LAST colon so a raw ':'
-            # in the client id (this one has one) still works, then decode.
+            # RFC 6749 §2.3.1 says id and secret are form-encoded before base64; many clients send them raw. This
+            # client id contains ':', so split on the LAST colon (the secret has none) and accept either form.
             raw_id, raw_secret = base64.b64decode(auth[6:].strip()).decode().rsplit(":", 1)
-            client_id, secret = unquote_plus(raw_id), unquote_plus(raw_secret)
+            pairs = [(raw_id, raw_secret), (unquote_plus(raw_id), unquote_plus(raw_secret))]
         except (ValueError, UnicodeDecodeError):
             pass
     cid, csec = _client()
-    if not cid or not csec or not (hmac.compare_digest(client_id, cid) and hmac.compare_digest(secret, csec)):
+    match = [p for p in pairs if cid and csec and hmac.compare_digest(p[0], cid) and hmac.compare_digest(p[1], csec)]
+    if not match:
         return JSONResponse({"error": "invalid_client"}, status_code=401)
+    client_id = match[0][0]
     grant = str(data.get("grant_type") or "")
     if grant == "authorization_code":
         c = _verify(str(data.get("code") or ""), "code")
