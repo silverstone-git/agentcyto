@@ -208,7 +208,12 @@ async def health():
 
 def _jail(p: str | None, cwd: Path) -> Path:
     raw = (p or ".").strip()
-    cand = Path(raw) if raw.startswith("/") else cwd / raw
+    if raw == str(WORKSPACE) or raw.startswith(str(WORKSPACE) + "/"):
+        cand = Path(raw)  # a real absolute path inside the workspace
+    elif raw.startswith("/"):
+        cand = WORKSPACE / raw.lstrip("/")  # "/" is the workspace root in this tool's view
+    else:
+        cand = cwd / raw
     if raw.startswith("~"):
         cand = WORKSPACE / raw.lstrip("~/")
     real = Path(os.path.realpath(cand))
@@ -862,7 +867,7 @@ async def call_tool(session: str, name: str, a: dict) -> str:
     if name == "build_status":
         return _fmt(await asyncio.to_thread(_gcloud, ["builds", "list", "--region", GCP_REGION,
                                                        f"--limit={min(int(a.get('limit') or 5), 30)}",
-                                                       "--format=table(id.slice(0:8),status,createTime,duration,"
+                                                       "--format=table(id,status,createTime,duration,"
                                                        "substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"]))
     if name == "redeploy_outstagram_gcp_service":
         _gcloud(["config", "list"], 30) if Path("/secrets/gcp-sa.json").exists() else _gcloud([])
