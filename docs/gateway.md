@@ -12,10 +12,17 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude@opus` | `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
+| `heavy` | `cli/claude@opus` | `claude-cli-opus-alt` → `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 | `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-ultra-fast` → `opencode-muse-ember-1.1` → `agy-gemini-4-hydrogen-low` → `opencode-mimo-v2.6-pro` → `opencode-deepseek-v4.1-flash` → `opencode-minimax-m4` → `opencode-glm-5.4` → `opencode-mimo-v2.6-flash` → `codex-gpt-6-luna` → `codex-gpt-5.6-luna` → `nemotron-bolt` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
+
+**2026-12-17: second Claude Code login in `heavy`.** The host's `~/.claude-alt` is bind-mounted at
+`/home/app/.claude-alt` (`CLAUDE_ALT_HOST_DIR`); models named `cli/claude-alt[@model]` run with
+`CLAUDE_CONFIG_DIR=/home/app/.claude-alt`, so they use that account's own credentials, settings and quota.
+`claude-cli-opus-alt` is the first fallback of `heavy` and `claude-cli-opus`; `claude-cli-alt` is the first
+fallback of `claude-cli`. It is a separate login (never a copy of `~/.claude/.credentials.json`: the rotating
+refresh token would revoke one side). Agent models still have no fallback chain.
 
 **2026-12-15: CLI models first (user's draft, `AGENTCYTO_HTGR_HANDOUT.md` in the workspace).** `heavy` runs Claude
 Opus, then the CLI chain: agy Gemini 4 Hydrogen (stands in for OpenCode's `gemini-4-neon`/`gemini-4-hydrogen`,
@@ -80,6 +87,8 @@ The old `nemotron-3-super-120b-a12b` ID no longer exists in the NVIDIA catalog; 
 |---|---|---|
 | `claude-cli` | `cli/claude` | chat, tools off |
 | `claude-cli-opus` | `cli/claude@opus` | chat, Opus |
+| `claude-cli-alt` | `cli/claude-alt` | chat, second Claude login (`~/.claude-alt`) |
+| `claude-cli-opus-alt` | `cli/claude-alt@opus` | chat, Opus on the second Claude login |
 | `claude-agent` | `cli/claude-agent` | tools on, per-conversation workspace |
 | `agy-cli` | `cli/agy` | chat, sandboxed empty dir |
 | `agy-agent` | `cli/agy-agent` | tools on, per-conversation workspace |
@@ -142,15 +151,18 @@ ARGV_PROMPT_LIMIT=100000    SYSTEM_PROMPT_LIMIT=60000     STDOUT_LINE_LIMIT=32 M
 ### 8.2 Model parsing
 
 ```
-_MODEL_RE = ^(claude|agy|muse)(-agent)?(@<cli-model>)?$
+_MODEL_RE = ^(claude|agy|muse|opencode|codex)(-alt)?(-agent)?(@<cli-model>)?$
 ```
 
 `parse_model("cli/muse-agent@muse-spark-1.3-contributor")` returns:
 ```
-Spec(tool="muse", agent=True, cli_model="muse-spark-1.3-contributor")
+Spec(tool="muse", agent=True, cli_model="muse-spark-1.3-contributor", account=None)
 ```
+`cli/claude-alt@opus` returns `Spec(tool="claude", agent=False, cli_model="opus", account="alt")`;
+`-alt` is only valid on `claude`.
 
-`Spec.scope` is `"<tool>|agent|model"` and is part of the session hash.
+`Spec.scope` is `"<tool>[-<account>]|agent|model"` (e.g. `claude-alt|chat|opus`) and is part of the session hash,
+so the two Claude logins never share a native session id.
 
 ### 8.3 Message normalization
 
@@ -202,6 +214,8 @@ claude -p --output-format stream-json --verbose --include-partial-messages
   [--append-system-prompt <system>]     # only if CLI_SYSTEM_PROMPT=append
 ```
 Prompt is always written to stdin. Final session id comes from `system.session_id` or `result.session_id` events.
+For `cli/claude-alt*` the subprocess gets `CLAUDE_CONFIG_DIR=/home/app/.claude-alt` (`CLAUDE_ALT_CONFIG_DIR`);
+all other Claude models inherit the image's `/home/app/.claude`.
 
 **AGY**
 ```
@@ -246,7 +260,7 @@ All other JSONL events are lifecycle noise and ignored. Non-JSON lines are colle
 
 ### 8.8 Error → HTTP status mapping (`_status_for`)
 
-- 429: `rate limit`, `usage limit`, `429`, `quota`, `resource_exhausted`, `credit`, `allowance`, `insufficient`, `billing`, `payment`
+- 429: `rate limit`, `usage limit`, `hit your limit`, `429`, `quota`, `resource_exhausted`, `credit`, `allowance`, `insufficient`, `billing`, `payment`
 - 401: `authenticat`, `not logged in`, `/login`, `oauth`, `unauthorized`, `invalid api key`, `401`, `403`, `device authorization`
 - 408: `timed out`
 - otherwise 500

@@ -7,6 +7,8 @@ Model strings (litellm_params.model in config.yaml):
     cli/claude           Claude Code, all tools off -> pure chat model
     cli/claude-agent     Claude Code with its own tools, working in /workspace/<conversation>
     cli/claude@opus      same, passing `--model opus` to the CLI
+    cli/claude-alt[@m]   second Claude Code login (CLAUDE_CONFIG_DIR=/home/app/.claude-alt)
+    cli/claude-alt-agent same with tools in /workspace/<conversation>
     cli/agy              Antigravity CLI in an empty sandboxed dir
     cli/agy-agent@<slug> Antigravity with its tools in /workspace/<conversation>
     cli/muse             Muse Code headless (--preset empty, JSONL events)
@@ -54,6 +56,10 @@ TIMEOUT = float(os.environ.get("CLI_TIMEOUT_SECONDS", "900"))
 MAX_PARALLEL = int(os.environ.get("CLI_MAX_PARALLEL", "2"))
 SYSTEM_MODE = os.environ.get("CLI_SYSTEM_PROMPT", "drop").lower()  # drop | append
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
+# Second Claude login: a separate config dir (own .credentials.json, .claude.json, settings, session history),
+# bind-mounted by docker-compose. Selected by the `claude-alt` model name; all other claude models keep the
+# default login (/home/app/.claude).
+CLAUDE_ALT_CONFIG_DIR = os.environ.get("CLAUDE_ALT_CONFIG_DIR", "/home/app/.claude-alt")
 AGY_BIN = os.environ.get("AGY_BIN", "agy")
 MUSE_BIN = os.environ.get("MUSE_BIN", "muse")
 OPENCODE_BIN = os.environ.get("OPENCODE_BIN", "opencode")
@@ -76,7 +82,10 @@ ARGV_PROMPT_LIMIT = 100_000
 SYSTEM_PROMPT_LIMIT = 60_000
 STDOUT_LINE_LIMIT = 32 * 1024 * 1024
 
-_MODEL_RE = re.compile(r"^(?P<tool>claude|agy|muse|opencode|codex)(?P<agent>-agent)?(?:@(?P<cli_model>[\w.\-:/#]+))?$")
+_MODEL_RE = re.compile(
+    r"^(?P<tool>claude|agy|muse|opencode|codex)(?P<account>-alt)?(?P<agent>-agent)?"
+    r"(?:@(?P<cli_model>[\w.\-:/#]+))?$"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -88,6 +97,7 @@ class Spec:
     tool: str            # "claude" | "agy" | "muse" | "opencode" | "codex"
     agent: bool          # tools on, cwd=/workspace
     cli_model: str | None
+    account: str | None = None  # "alt" = second Claude login (claude-alt)
 
     @property
     def cwd(self) -> str:
@@ -95,7 +105,8 @@ class Spec:
 
     @property
     def scope(self) -> str:
-        return f"{self.tool}|{'agent' if self.agent else 'chat'}|{self.cli_model or ''}"
+        name = f"{self.tool}-{self.account}" if self.account else self.tool
+        return f"{name}|{'agent' if self.agent else 'chat'}|{self.cli_model or ''}"
 
 
 def parse_model(model: str) -> Spec:
@@ -104,9 +115,16 @@ def parse_model(model: str) -> Spec:
     if not m:
         raise CustomLLMError(
             status_code=400,
-            message=f"unknown CLI model '{model}'; expected cli/<claude|agy|muse|opencode|codex>[-agent][@model]",
+            message=(f"unknown CLI model '{model}'; expected "
+                     "cli/<claude[-alt]|agy|muse|opencode|codex>[-agent][@model]"),
         )
-    return Spec(m["tool"], bool(m["agent"]), m["cli_model"])
+    account = (m["account"] or "").lstrip("-") or None
+    if account and m["tool"] != "claude":
+        raise CustomLLMError(
+            status_code=400,
+            message=f"unknown CLI model '{model}'; only claude supports the -alt account suffix",
+        )
+    return Spec(m["tool"], bool(m["agent"]), m["cli_model"], account)
 
 
 def _text(content: Any) -> str:
@@ -274,8 +292,8 @@ class Result:
 
 def _status_for(msg: str) -> int:
     low = msg.lower()
-    if any(s in low for s in ("rate limit", "usage limit", "429", "quota", "resource_exhausted", "credit",
-                              "allowance", "insufficient", "billing", "payment")):
+    if any(s in low for s in ("rate limit", "usage limit", "hit your limit", "429", "quota", "resource_exhausted",
+                              "credit", "allowance", "insufficient", "billing", "payment")):
         return 429
     if any(s in low for s in ("authenticat", "not logged in", "/login", "oauth", "unauthorized",
                               "invalid api key", "401", "403", "device authorization")):
@@ -430,7 +448,9 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
     argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
     try:
         env = None
-        if spec.tool == "opencode":
+        if spec.tool == "claude" and spec.account == "alt":
+            env = {**os.environ, "CLAUDE_CONFIG_DIR": CLAUDE_ALT_CONFIG_DIR}
+        elif spec.tool == "opencode":
             # ~/.config, ~/.cache, ~/.local are root-owned in the container (parents of other CLIs' mounts), so
             # OpenCode's own config/cache/state go to the state volume. Data (auth + sessions) stays the mounted
             # host dir ~/.local/share/opencode.

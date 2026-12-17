@@ -140,11 +140,22 @@ copy can also revoke the host's login.
 
 **Never start the gateway with `sudo docker compose …`:** with `HOME=/root` the default mount is `/root/.claude`,
 which Docker creates empty, and every Claude model answers 401 *"Not logged in"* (happened 2026-12-01).
-`cli-gateway/.env` now pins `CLAUDE_HOST_DIR=/home/ubuntu/.claude`. Check with
+`cli-gateway/.env` now pins `CLAUDE_HOST_DIR=/home/ubuntu/.claude` (and `CLAUDE_ALT_HOST_DIR`). Check with
 `docker inspect cli-gateway-gateway-1 --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep claude`.
 
 If the host login itself expires, log in again on the host (`claude`, then `/login`). For a credential that
 nothing else can revoke, put a long-lived token from `scripts/login.sh claude` in `CLAUDE_CODE_OAUTH_TOKEN`.
+
+**Second Claude login (`~/.claude-alt`, added 2026-12-17).** `claude-cli-alt` and `claude-cli-opus-alt` are the
+same Claude CLI with `CLAUDE_CONFIG_DIR=/home/app/.claude-alt` (`cli_provider.py`, `CLAUDE_ALT_CONFIG_DIR`). The
+host's `~/.claude-alt` is bind-mounted there; `cli-gateway/.env` pins `CLAUDE_ALT_HOST_DIR=/home/ubuntu/.claude-alt`
+for the same `sudo`/`HOME=/root` reason as `CLAUDE_HOST_DIR`. It is a separate account login, not a copy: log in on
+the host with `CLAUDE_CONFIG_DIR=~/.claude-alt claude` then `/login` (or `bash cli-gateway/scripts/login.sh
+claude-alt` inside the container). Check with `CLAUDE_CONFIG_DIR=~/.claude-alt claude auth status --text`. It is
+the first fallback of `heavy` and `claude-cli-opus` (and of `claude-cli`), so when the primary account's quota is
+exhausted the same Opus request retries on the second account before leaving Claude. Verify both mounts with
+`docker inspect cli-gateway-gateway-1 --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep claude` and
+smoke with `bash cli-gateway/scripts/smoke.sh --no-fallback claude-cli-opus claude-cli-opus-alt`.
 
 ### 10.11 Web shell (ttyd at `/tty`)
 

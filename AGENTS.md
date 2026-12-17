@@ -64,6 +64,9 @@ must never be forgotten, the current status and the repository map; everything e
 - **CLI-first chains + OpenCode/Codex providers** (2026-12-15): `cli/opencode[-agent]@opencode-go/<model>` and
   `cli/codex[-agent]@<model>` use the box user's own OpenCode Go / ChatGPT logins (bind-mounted); `heavy` = Opus →
   agy Hydrogen → OpenCode Go → Codex Luna → API tail; `light` keeps API models first. `docs/gateway.md` §7.
+- **Second Claude login** (2026-12-17): host `~/.claude-alt` mounted at `/home/app/.claude-alt`;
+  `cli/claude-alt[@model]` runs with that `CLAUDE_CONFIG_DIR`; `claude-cli-opus-alt` is `heavy`'s first fallback
+  (`claude-cli-alt` first for `claude-cli`). `docs/gateway.md` §7.3, `docs/operations.md` §10.10.
 - **Compute tools** (2026-12-15): `tools` container (no internet, rlimited per call), BFF `/api/tools/*` + MCP at
   `/api/tools/mcp`. `docs/tools.md`.
 - Git repository initialised with a baseline commit; no secret files tracked.

@@ -26,6 +26,11 @@ model_list:
     litellm_params: {model: cli/claude, num_retries: 0}
   - model_name: claude-cli-opus
     litellm_params: {model: cli/claude@opus, num_retries: 0}
+  # Second Claude Code login (~/.claude-alt mounted at /home/app/.claude-alt): same CLI, separate account/quota.
+  - model_name: claude-cli-alt
+    litellm_params: {model: cli/claude-alt, num_retries: 0}
+  - model_name: claude-cli-opus-alt
+    litellm_params: {model: cli/claude-alt@opus, num_retries: 0}
   - model_name: claude-agent
     litellm_params: {model: cli/claude-agent, num_retries: 0}
   - model_name: agy-cli
@@ -203,15 +208,18 @@ router_settings:
     # 2026-12-15 (user's draft): CLI models first. heavy = Claude Opus, then agy Hydrogen (stands in for the draft's
     # OpenCode neon/hydrogen until OpenCode Go lists them), the OpenCode Go chain, Codex Luna, then the API tail.
     # claude-cli (sonnet) is left out: it shares Opus's 5-hour subscription window, so it fails when Opus does.
-    - {"heavy": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
+    - {"heavy": ["claude-cli-opus-alt", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
     - {"heavy-tool": ["ember", "nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # light (user, 2026-12-15): API models first (fast, ~2-3 s), CLI models as fallbacks in the draft's order.
     # gemini-flash is left out: its 20/day/key free tier is what the forge PYQ jobs run on.
     - {"light": ["gemini-flash-lite", "nemotron-ultra-fast", "opencode-muse-ember-1.1", "agy-gemini-4-hydrogen-low", "opencode-mimo-v2.6-pro", "opencode-deepseek-v4.1-flash", "opencode-minimax-m4", "opencode-glm-5.4", "opencode-mimo-v2.6-flash", "codex-gpt-6-luna", "codex-gpt-5.6-luna", "nemotron-bolt"]}
     - {"light-tool": ["ember", "nemotron-super", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # Concrete chat aliases.
-    - {"claude-cli": ["ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
-    - {"claude-cli-opus": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
+    - {"claude-cli": ["claude-cli-alt", "ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
+    - {"claude-cli-opus": ["claude-cli-opus-alt", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
+    # Second Claude login (claude-alt): same chains as the primary without looping back to it.
+    - {"claude-cli-alt": ["ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
+    - {"claude-cli-opus-alt": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     # CLI chat aliases: one same-family step, then a different provider, then the API tail.
     - {"agy-gemini-4-hydrogen-xhigh": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "ember", "nemotron-ultra"]}
     - {"agy-gemini-4-hydrogen-high": ["opencode-gemini-4-argon", "opencode-qwen4-max", "ember", "nemotron-ultra"]}

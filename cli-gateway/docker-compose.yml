@@ -8,6 +8,8 @@ x-gateway-env: &gateway-env
   CLI_TIMEOUT_SECONDS: ${CLI_TIMEOUT_SECONDS:-900}
   CLI_MAX_PARALLEL: ${CLI_MAX_PARALLEL:-2}
   CLI_SYSTEM_PROMPT: ${CLI_SYSTEM_PROMPT:-drop}
+  # Second Claude login: cli/claude-alt* runs with CLAUDE_CONFIG_DIR pointed here instead of /home/app/.claude.
+  CLAUDE_ALT_CONFIG_DIR: /home/app/.claude-alt
   OPENCODE_BIN: /opt/opencode/bin/opencode
   OPENCODE_MAX_PARALLEL: ${OPENCODE_MAX_PARALLEL:-3}
   CODEX_BIN: /opt/codex/bin/codex
@@ -24,6 +26,11 @@ x-gateway-volumes: &gateway-volumes
   # and whichever side refreshes first revokes the other (job 791 on 2026-11-29). CLAUDE_CONFIG_DIR is this folder,
   # so the gateway's .claude.json lives in it, apart from the host's ~/.claude.json. Needs APP_UID = the host user's uid.
   - ${CLAUDE_HOST_DIR:-${HOME}/.claude}:/home/app/.claude
+  # Second Claude Code login (own CLAUDE_CONFIG_DIR: .credentials.json, .claude.json, settings, sessions).
+  # Used by cli/claude-alt* deployments (claude-cli-alt, claude-cli-opus-alt in heavy's fallback chain).
+  # Log in on the host with `CLAUDE_CONFIG_DIR=~/.claude-alt claude`; never copy the first login's credentials
+  # (the rotating refresh token would revoke one side). Pin CLAUDE_ALT_HOST_DIR in .env like CLAUDE_HOST_DIR.
+  - ${CLAUDE_ALT_HOST_DIR:-${HOME}/.claude-alt}:/home/app/.claude-alt
   - ./secrets/cli-state/gemini:/home/app/.gemini
   - ./secrets/cli-state/muse:/home/app/.config/muse
   - ./secrets/cli-state/antigravity:/home/app/.config/antigravity

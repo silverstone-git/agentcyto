@@ -50,7 +50,7 @@ RUN if [ "${INSTALL_AGY}" = "1" ]; then \
     fi
 
 # Login state lives in named volumes mounted over these dirs.
-RUN mkdir -p "$HOME/.claude" "$HOME/.gemini"
+RUN mkdir -p "$HOME/.claude" "$HOME/.claude-alt" "$HOME/.gemini"
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["litellm", "--config", "/app/config.yaml", "--host", "0.0.0.0", "--port", "4000"]

@@ -11,9 +11,14 @@ case "${1:-}" in
     echo
     echo "Put the token in secrets/gateway.env as CLAUDE_CODE_OAUTH_TOKEN=..., then: docker compose up -d gateway"
     ;;
+  claude-alt)
+    tool env CLAUDE_CONFIG_DIR=/home/app/.claude-alt claude
+    echo
+    echo "Sign in with the second account, then: scripts/smoke.sh --no-fallback claude-cli-opus-alt"
+    ;;
   agy)
     tool bash -lc 'cd /scratch && agy'
     echo "If sign-in worked, credentials are stored in the agy-config volume. Check: scripts/smoke.sh agy-cli"
     ;;
-  *) echo "usage: $0 claude|agy" >&2; exit 2 ;;
+  *) echo "usage: $0 claude|claude-alt|agy" >&2; exit 2 ;;
 esac
