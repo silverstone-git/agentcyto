@@ -68,6 +68,16 @@ def _status(db: DB) -> dict[str, Any]:
     return counts
 
 
+# Claim order (user, 2026-12-17: TIFR and CSIR students are the primary customers): TIFR GS + CSIR NET, then the
+# other PG exams (GATE, JEST, JAM, ...), then school (JEE/NEET/CUET/CBSE), then translation batches; id within.
+EXAM_PRIORITY = (
+    "CASE WHEN UPPER(COALESCE(exam,'')) LIKE 'TIFR%' OR UPPER(COALESCE(exam,'')) LIKE 'CSIR%' THEN 0 "
+    "WHEN UPPER(COALESCE(exam,'')) LIKE '%TRANSL%' OR id LIKE 'tr:%' THEN 3 "
+    "WHEN UPPER(COALESCE(exam,'')) GLOB 'JEE*' OR UPPER(COALESCE(exam,'')) GLOB 'NEET*' "
+    "OR UPPER(COALESCE(exam,'')) GLOB 'CUET*' OR UPPER(COALESCE(exam,'')) GLOB 'CBSE*' THEN 2 ELSE 1 END"
+)
+
+
 def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     count = max(1, min(20, int(args.get("count") or 10)))
     exam = (args.get("exam") or "").strip().lower()
@@ -82,7 +92,7 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
 
     with db.conn() as c:
         rows = c.execute(
-            f"SELECT id, payload FROM pyq_queue WHERE {where} ORDER BY id LIMIT ?",
+            f"SELECT id, payload FROM pyq_queue WHERE {where} ORDER BY {EXAM_PRIORITY}, id LIMIT ?",
             (*params, count),
         ).fetchall()
         ids = [r["id"] for r in rows]
