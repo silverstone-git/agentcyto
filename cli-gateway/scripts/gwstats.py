@@ -44,7 +44,7 @@ def strict(rows) -> int:
         share = ", ".join(f"{s} {100 * n / len(ok):.0f}%" for s, n in c.most_common()) if ok else "-"
         print(f"{job:32} ok {len(ok):>4}  fail-attempts {len(xs) - len(ok):>3}  {share}")
         for s, n in c.items():
-            if s not in STRICT_ALLOWED:
+            if s.removeprefix("cli/") not in {a.removeprefix("cli/") for a in STRICT_ALLOWED}:  # log omits "cli/"
                 bad += n
                 print(f"ALERT {job}: {n} heavy-strict replies served by {s} (not allowed)")
     return 2 if bad else 0
