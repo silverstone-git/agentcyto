@@ -4,6 +4,16 @@
 **Related:** `docs/tools.md` (compute tools + the BFF MCP suites), `docs/knowledge-base.md` (KB), `TODO.md`,
 `../SCHOOL_PYQ_PLAN.md` in the workspace (school past papers), `ORACLE_INTERACTION_GUIDE.md` (the box).
 
+> **Split on 2026-12-17.** The admin/content side now lives in the **Pariksha OS MCP** on outsie
+> (`https://outsie.aryan.cfd/mcp/pariksha`, OAuth; `outstagram-server/src/repository/pariksha_mcp.py`): every pariksha
+> admin action as a tool, plus `pyq_queue_status` / `pyq_claim_batch` / `pyq_validate_batch` / `pyq_submit_batch`
+> (proxied to this box's `/api/tools/pyq/{status,claim,validate,submit}`; the queue itself stays in `pyq_mcp.py`) and
+> `exam_validate` / `exam_save_draft` / `exam_list_drafts` / `exam_get_draft` / `exam_delete_draft` (drafts in the
+> private bucket; `exam_mcp.py` was removed). `/api/tools/mcp` here keeps scientific computing + knowledge: compute
+> tools (incl. `tikz_render`), `kb_*` and `pdf_*`. A content loop now uses both servers: Pariksha OS for the queue
+> and drafts, agentcyto for KB lookups, computation and figures. The tool names below are unchanged except
+> `pyq_status` → `pyq_queue_status`.
+
 ## 1. Goal
 
 Make `/api/tools/mcp` the single operating surface for producing Outstagram/Pariksha content: a model

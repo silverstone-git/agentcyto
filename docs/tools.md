@@ -47,6 +47,7 @@ Alongside the compute tools, the BFF serves its own tool suites in the same stat
 | Suite | Tools | What |
 |---|---|---|
 | Knowledge Bank | `kb_*` (`kb_mcp.py`) | search/read the KB from the MCP client |
+| TikZ figures | `tikz_render` (T2): TikZ, circuitikz, tikz-feynman (lualatex automatic layout), pgfplots 2D/3D → SVG/PNG/PDF; TeX Live in the tools image, LuaTeX font cache copied per call (2026-12-17) | ~1-3 s |
 | PYQ explanations | moved 2026-12-17 to the **Pariksha OS MCP** on outsie (`/mcp/pariksha`: `pyq_queue_status`, `pyq_claim_batch`, `pyq_validate_batch`, `pyq_submit_batch`); the queue stays here (`pyq_mcp.py`), reached over `/api/tools/pyq/{status,claim,validate,submit,seed,export,ack,void}` | claim → write JSONL → validate → submit loop |
 | Exam sets | moved 2026-12-17 to the Pariksha OS MCP on outsie (`exam_validate`, `exam_save_draft`, `exam_list_drafts`, `exam_get_draft`, `exam_delete_draft`; drafts in the private bucket) | Pariksha ExamConfig validation and drafts |
 | PDF parsing | `pdf_inspect`, `pdf_extract_text`, `pdf_crop_figure` (`pdf_mcp.py`) | scout, read the text layer with bboxes, crop figures to R2 |
