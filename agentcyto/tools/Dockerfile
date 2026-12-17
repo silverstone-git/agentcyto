@@ -39,7 +39,7 @@ COPY tools/bench.json ./
 RUN MPLCONFIGDIR=/opt/mpl python -c "import matplotlib.pyplot" && chmod -R a+rX /opt/mpl
 # LuaTeX font cache built once into /opt/texmf-var (read-only at run time, like the Matplotlib cache).
 COPY tools/tikz_warmup.tex /tmp/warm/
-RUN cd /tmp/warm && { TEXMFVAR=/opt/texmf-var lualatex -interaction=nonstopmode -halt-on-error tikz_warmup.tex >/dev/null \
+RUN mkdir -p /opt/texmf-var && export TEXMFVAR=/opt/texmf-var && cd /tmp/warm && { lualatex -interaction=nonstopmode -halt-on-error tikz_warmup.tex >/dev/null \
       || { grep -A3 "^!" tikz_warmup.log; tail -15 tikz_warmup.log; exit 1; }; } \
  && { pdflatex -interaction=nonstopmode -halt-on-error tikz_warmup.tex >/dev/null \
       || { grep -A3 "^!" tikz_warmup.log; exit 1; }; } && rm -rf /tmp/warm \
