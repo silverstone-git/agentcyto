@@ -483,12 +483,29 @@ TOOLS: dict[str, dict] = {
                             "confirm": _CONFIRM}, ["env", "revision", "confirm"]),
     "build_status": _s("Recent Cloud Build builds (status, trigger, commit, duration).",
                        {"limit": {"type": "integer"}}),
+    "pdf_page_image": _s("Render one PDF page (or a crop of it) and SHOW it inline. page is 1-based; crop = "
+                         "[x0, y0, x1, y1] as fractions of the page (0..1, origin top-left); dpi default 150 "
+                         "(use 200-300 for a figure you will upload). save_as writes the PNG into the workspace "
+                         "(e.g. scratch/tifr_2011_qA20_f1.png) for pariksha(file_args=...).",
+                         {"path": _P, "page": {"type": "integer", "minimum": 1},
+                          "crop": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                          "dpi": {"type": "integer", "minimum": 50, "maximum": 400}, "save_as": _P},
+                         ["path", "page"]),
+    "view_image": _s("Show a PNG/JPEG/WebP from the workspace inline (max 5 MB), e.g. data/pyq_work/figures/x.png.",
+                     {"path": _P}, ["path"]),
+    "pariksha": _s("Call a Pariksha OS MCP tool (the Outstagram admin) by name, e.g. pyq_figure_replace, pyq_requeue, "
+                   "pyq_claim_batch, admin_update_question. file_args maps an argument name to a workspace file whose "
+                   "bytes are sent base64 in that argument (e.g. {\"content_base64\": \"scratch/f1.png\"}). "
+                   "Writes go to PROD content: follow pariksha_guide.",
+                   {"tool": {"type": "string"}, "args": {"type": "object"},
+                    "file_args": {"type": "object", "additionalProperties": {"type": "string"}}}, ["tool"]),
 }
 
 PIPE_ALLOWED = {"git", "grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "awk", "sed", "jq", "cat",
                 "ls", "find", "xargs", "diff", "python", "python3", "node", "bun", "npm", "npx", "tee", "date", "du",
                 "stat", "file", "echo", "printf", "basename", "dirname", "realpath", "comm", "paste", "column", "nl",
-                "seq", "md5sum", "sha256sum", "base64", "gzip", "zcat", "tar", "unzip", "curl", "pytest", "ruff"}
+                "seq", "md5sum", "sha256sum", "base64", "gzip", "zcat", "tar", "unzip", "curl", "pytest", "ruff",
+                "pdftoppm", "pdftotext", "pdfinfo", "pdfimages"}
 TOOLS["pipe_commands"]["description"] = TOOLS["pipe_commands"]["description"].replace(
     "PLACEHOLDER", ", ".join(sorted(PIPE_ALLOWED)) + ". Paths must stay in the workspace.")
 DESTRUCTIVE = {"delete", "redeploy_outstagram_gcp_service", "redeploy_outstagram_gcp_service_staging",
@@ -507,6 +524,10 @@ Credentials are scoped to this folder (.devmcp, not readable through tools): per
 account, the DB DSNs. Programs you run get none of them.
 Typical loop: cd /outstagram-server -> git ['checkout','-b','fix/x'] -> grep/show_file_content -> edit_file ->
 install_python_package (once) -> run_tests -> git commit/push -> gh_pr.
+Past-paper repair loop (PYQ queue): source PDFs are in /data/pyqs/<exam>/, official key PDFs in /data/pyq_keys_pdf/,
+old crops in /data/pyq_work/figures/. pdf_page_image shows a page or crop (save_as to keep the PNG), view_image shows a
+file, and pariksha calls the admin tools: pariksha(tool='pyq_figure_replace', args={{qid, index, alt_text}},
+file_args={{content_base64: 'scratch/x.png'}}) then pariksha(tool='pyq_requeue', args={{ids: [...], front: true, note}}).
 Tools: {", ".join(TOOLS)}"""
 
 
@@ -531,13 +552,15 @@ def _check_argv_paths(argv: list[str], cwd: Path):
                 raise ToolError(f"argument points outside the workspace: {x}")
 
 
-async def call_tool(session: str, name: str, a: dict) -> str:
+async def call_tool(session: str, name: str, a: dict) -> str | list:
     cwd = _cwd.get(session, WORKSPACE)
     if not cwd.exists():
         cwd = WORKSPACE
     _confirm(name, a)
     if name == "guide":
         return GUIDE
+    if name in ("pdf_page_image", "view_image", "pariksha"):
+        return await _media_tool(name, a, cwd)
     if name == "pwd":
         return _rel(cwd)
     if name == "cd":
@@ -899,6 +922,108 @@ def _gcloud_env() -> dict:
             "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE": "/secrets/gcp-sa.json", "CLOUDSDK_CORE_DISABLE_PROMPTS": "1"}
 
 
+# ------------------------------------------------------------------ PDFs, images, Pariksha --------------------
+
+MAX_IMAGE = 5_000_000
+PARIKSHA_BASE = os.environ.get("PARIKSHA_MCP_BASE", "https://outsie.aryan.cfd/mcp/pariksha").rstrip("/")
+_pk_token: dict = {}
+
+
+def _img_block(data: bytes, mime: str = "image/png") -> dict:
+    return {"type": "image", "data": base64.b64encode(data).decode(), "mimeType": mime}
+
+
+def _save_runner_file(p: Path, data: bytes) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    try:
+        os.chown(p, RUN_UID, -1)
+        os.chmod(p, 0o664)
+    except OSError:
+        pass
+
+
+async def _pariksha_token() -> str:
+    if _pk_token.get("exp", 0) > time.time() + 60:
+        return _pk_token["tok"]
+    cid, sec = os.environ.get("PARIKSHA_OAUTH_CLIENT_ID", ""), os.environ.get("PARIKSHA_OAUTH_CLIENT_SECRET", "")
+    if not cid or not sec:
+        raise ToolError("Pariksha access is not set up: PARIKSHA_OAUTH_CLIENT_ID/SECRET missing in outdev.env")
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.post(f"{PARIKSHA_BASE}/oauth/token", data={"grant_type": "client_credentials",
+                                                                "client_id": cid, "client_secret": sec})
+    if r.status_code != 200:
+        raise ToolError(f"Pariksha token: HTTP {r.status_code}")
+    d = r.json()
+    _pk_token.update(tok=d["access_token"], exp=time.time() + int(d.get("expires_in") or 600))
+    return _pk_token["tok"]
+
+
+async def _media_tool(name: str, a: dict, cwd: Path):
+    if name == "view_image":
+        p = _jail(a["path"], cwd)
+        if not p.is_file() or p.stat().st_size > MAX_IMAGE:
+            raise ToolError("not a file, or over 5 MB")
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(
+            p.suffix.lower())
+        if not mime:
+            raise ToolError("only .png/.jpg/.jpeg/.webp")
+        return [_img_block(p.read_bytes(), mime), {"type": "text", "text": f"{_rel(p)} ({p.stat().st_size} bytes)"}]
+    if name == "pdf_page_image":
+        import pymupdf
+        p = _jail(a["path"], cwd)
+        if not p.is_file() or p.suffix.lower() != ".pdf":
+            raise ToolError("path must be a PDF in the workspace")
+        dpi = max(50, min(400, int(a.get("dpi") or 150)))
+        with pymupdf.open(p) as doc:
+            n = int(a["page"])
+            if not 1 <= n <= doc.page_count:
+                raise ToolError(f"page must be 1..{doc.page_count}")
+            page = doc[n - 1]
+            r = page.rect
+            clip = None
+            if a.get("crop"):
+                x0, y0, x1, y1 = (float(v) for v in a["crop"])
+                if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+                    raise ToolError("crop must be [x0, y0, x1, y1] fractions with x0<x1, y0<y1")
+                clip = pymupdf.Rect(r.x0 + x0 * r.width, r.y0 + y0 * r.height, r.x0 + x1 * r.width, r.y0 + y1 * r.height)
+            png = page.get_pixmap(dpi=dpi, clip=clip).tobytes("png")
+            pages, text = doc.page_count, page.get_text("text", clip=clip)[:1500]
+        note = f"{_rel(p)} page {n}/{pages} at {dpi} dpi, {len(png)} bytes"
+        if a.get("save_as"):
+            out = _jail(a["save_as"], cwd)
+            if out.suffix.lower() != ".png":
+                raise ToolError("save_as must end in .png")
+            _save_runner_file(out, png)
+            note += f"; saved to {_rel(out)}"
+        if len(png) > MAX_IMAGE:
+            return note + " (too large to show inline: lower dpi or crop)"
+        return [_img_block(png), {"type": "text", "text": note + "\ntext layer of this area:\n" + text}]
+    # pariksha
+    args = dict(a.get("args") or {})
+    for arg, path in (a.get("file_args") or {}).items():
+        fp = _jail(str(path), cwd)
+        if not fp.is_file() or fp.stat().st_size > 7_000_000:
+            raise ToolError(f"file_args.{arg}: not a file or over 7 MB")
+        args[arg] = base64.b64encode(fp.read_bytes()).decode()
+    tok = await _pariksha_token()
+    async with httpx.AsyncClient(timeout=180) as c:
+        r = await c.post(PARIKSHA_BASE, headers={"Authorization": f"Bearer {tok}"},
+                         json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": str(a["tool"]), "arguments": args}})
+    if r.status_code != 200:
+        raise ToolError(f"Pariksha: HTTP {r.status_code} {r.text[:300]}")
+    res = r.json().get("result") or {}
+    if r.json().get("error"):
+        raise ToolError(f"Pariksha: {r.json()['error']}")
+    content = res.get("content") or []
+    if res.get("isError"):
+        raise ToolError("Pariksha tool error: " + " ".join(b.get("text", "") for b in content if b.get("type") == "text")[:4000])
+    if any(b.get("type") == "image" for b in content):
+        return content
+    return _cap("\n".join(b.get("text", "") for b in content if b.get("type") == "text"))
+
+
 # ------------------------------------------------------------------ JSON-RPC --------------------------------
 
 def _rpc(id_, result=None, error=None):
@@ -959,7 +1084,8 @@ async def mcp(request: Request):
                 text, err = f"error: {type(e).__name__}: {e}", True
             print(json.dumps({"tool": name, "ok": not err, "ms": int((time.time() - t0) * 1000), "session": session[:8]}),
                   flush=True)
-            out.append(_rpc(mid, {"content": [{"type": "text", "text": text}], "isError": err}))
+            content = text if isinstance(text, list) else [{"type": "text", "text": text}]
+            out.append(_rpc(mid, {"content": content, "isError": err}))
         else:
             out.append(_rpc(mid, error={"code": -32601, "message": f"method not found: {method}"}))
     if not out:
