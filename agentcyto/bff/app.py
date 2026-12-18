@@ -485,6 +485,54 @@ async def pyq_seed(request: Request):
     return JSONResponse({"ok": True, "added": added, "queue": pyq_mcp._status(db)})
 
 
+@app.post("/api/tools/pyq/seed-flagged")
+async def pyq_seed_flagged(request: Request):
+    """Put flagged questions (with the previous attempt) into the queue for a fresh review.
+
+    NDJSON lines: {"id", "exam"?, "payload": {...}, "attempt": {...}}. Existing agree/merged rows and
+    questions under an active claim or review are left alone; pending/flagged/void rows move to flagged.
+    """
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    now = time.time()
+    added = updated = skipped = 0
+    with db.conn() as c:
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                skipped += 1
+                continue
+            qid = str(obj.get("id") or "").strip()
+            if not qid:
+                skipped += 1
+                continue
+            payload = json.dumps(obj.get("payload") or {}, ensure_ascii=False)
+            attempt = json.dumps(obj.get("attempt") or {}, ensure_ascii=False)
+            exam = str(obj.get("exam") or (obj.get("payload") or {}).get("exam") or "")
+            row = c.execute("SELECT status FROM pyq_queue WHERE id = ?", (qid,)).fetchone()
+            if row is None:
+                c.execute(
+                    "INSERT INTO pyq_queue (id, exam, payload, status, result, updated_at) "
+                    "VALUES (?,?,?,'flagged',?,?)",
+                    (qid, exam, payload, attempt, now),
+                )
+                added += 1
+            elif row["status"] in ("agree", "merged", "claimed", "recheck"):
+                skipped += 1
+            else:
+                c.execute(
+                    "UPDATE pyq_queue SET exam = ?, payload = ?, status = 'flagged', result = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (exam, payload, attempt, now, qid),
+                )
+                updated += 1
+    return JSONResponse({"ok": True, "added": added, "updated": updated, "skipped": skipped,
+                         "queue": pyq_mcp._status(db)})
+
+
 @app.get("/api/tools/pyq/export")
 async def pyq_export(status: str = "agree"):
     if status not in ("agree", "flagged"):
@@ -543,6 +591,14 @@ async def pyq_claim_http(request: Request):
     """Claim a batch for an external worker (outsie's Pariksha OS MCP proxies pyq_claim_batch here)."""
     args = await request.json() if (await request.body()) else {}
     text, is_err = pyq_mcp.call_tool(db, "pyq_claim_batch", args)
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
+
+
+@app.post("/api/tools/pyq/claim-flagged")
+async def pyq_claim_flagged_http(request: Request):
+    """Claim a batch of flagged questions for a fresh review (Pariksha OS MCP pyq_claim_flagged)."""
+    args = await request.json() if (await request.body()) else {}
+    text, is_err = pyq_mcp.call_tool(db, "pyq_claim_flagged", args)
     return Response(text, status_code=400 if is_err else 200, media_type="application/json")
 
 

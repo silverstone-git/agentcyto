@@ -31,6 +31,19 @@ TOOL_DEFS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "pyq_claim_flagged",
+        "description": "Claim flagged PYQ questions (held back by a previous attempt) for a fresh review. "
+                       "Each question carries its previous attempt. If you can solve it and confirm the key, "
+                       "submit it with verdict 'agree'; otherwise submit it flagged again.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "count": {"type": "integer", "description": "Number of flagged questions to claim (1-20, default 5).", "default": 5},
+                "exam": {"type": "string", "description": "Optional exam filter (e.g. 'gate', 'tifr', 'jest', 'csir')."},
+            },
+        },
+    },
+    {
         "name": "pyq_validate_batch",
         "description": "Validate JSONL output for a batch of PYQ explanations (schema, hints, word count, key_equations, no option-label leaks).",
         "inputSchema": {
@@ -43,7 +56,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
     },
     {
         "name": "pyq_submit_batch",
-        "description": "Validate and atomically submit a JSONL batch of PYQ explanations, merging 'agree' and 'flagged' into the queue DB.",
+        "description": "Validate and atomically submit a JSONL batch of PYQ explanations, merging 'agree' and 'flagged' into the queue DB. Verdict 'agree' also passes a claimed flagged question that you solved and confirmed.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -61,7 +74,7 @@ def _status(db: DB) -> dict[str, Any]:
     rows = db.conn().execute(
         "SELECT status, COUNT(*) AS n FROM pyq_queue GROUP BY status"
     ).fetchall()
-    counts = {"pending": 0, "claimed": 0, "agree": 0, "flagged": 0, "merged": 0, "void": 0}
+    counts = {"pending": 0, "claimed": 0, "recheck": 0, "agree": 0, "flagged": 0, "merged": 0, "void": 0}
     for r in rows:
         counts[r["status"]] = r["n"]
     counts["total"] = sum(counts.values())
@@ -110,6 +123,55 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
             questions.append(json.loads(r["payload"]))
         except Exception:
             questions.append({"id": r["id"], "raw": r["payload"]})
+    return {"claimed": len(questions), "questions": questions}
+
+
+PREVIOUS_KEYS = ("verdict", "key_note", "problem", "hints", "explanation", "key_equations", "at", "served")
+
+
+def _review_question(payload: str, result: str | None) -> dict[str, Any]:
+    try:
+        q = json.loads(payload)
+    except Exception:
+        q = {"raw": payload}
+    if not isinstance(q, dict):
+        q = {"raw": q}
+    if result:
+        try:
+            prev = json.loads(result)
+        except Exception:
+            prev = None
+        if isinstance(prev, dict):
+            q = {**q, "previous_attempt": {k: prev[k] for k in PREVIOUS_KEYS if k in prev}}
+    return q
+
+
+def _claim_flagged(db: DB, args: dict[str, Any]) -> dict[str, Any]:
+    """Claim flagged rows for a fresh review. They move to 'recheck' while out on lease; a stale recheck is
+    offered again to flagged review (never mixed into the normal pending claim)."""
+    count = max(1, min(20, int(args.get("count") or 5)))
+    exam = (args.get("exam") or "").strip().lower()
+    now = time.time()
+    stale_before = now - LEASE_SECONDS
+    where = "(status = 'flagged' OR (status = 'recheck' AND claimed_at < ?))"
+    params: list[Any] = [stale_before]
+    if exam:
+        where += " AND LOWER(COALESCE(exam, '')) LIKE ?"
+        params.append(f"%{exam}%")
+    with db.conn() as c:
+        rows = c.execute(
+            f"SELECT id, payload, result FROM pyq_queue WHERE {where} ORDER BY {EXAM_PRIORITY}, id LIMIT ?",
+            (*params, count),
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            c.execute(
+                f"UPDATE pyq_queue SET status = 'recheck', claimed_at = ?, updated_at = ? "
+                f"WHERE id IN ({placeholders})",
+                (now, now, *ids),
+            )
+    questions = [_review_question(r["payload"], r["result"]) for r in rows]
     return {"claimed": len(questions), "questions": questions}
 
 
@@ -207,6 +269,8 @@ def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str,
             out = _status(db)
         elif name == "pyq_claim_batch":
             out = _claim_batch(db, args)
+        elif name == "pyq_claim_flagged":
+            out = _claim_flagged(db, args)
         elif name == "pyq_validate_batch":
             items, errors = _validate_items(args.get("jsonl") or "")
             out = {"valid": len(errors) == 0, "checked": len(items), "errors": errors}

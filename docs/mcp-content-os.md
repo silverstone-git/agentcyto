@@ -150,6 +150,25 @@ pyq_validate_batch(jsonl)        -> schema, KaTeX, option-label leaks, word coun
 pyq_submit_batch(jsonl)          -> agree → results, disagree/unsure → flagged, queue advances atomically
 ```
 
+### 6.1 Flagged review (2026-12-18)
+
+Questions held back as `flagged` (an earlier attempt was unsure/disagree or failed validation) can be reviewed
+again by the external AI through the Pariksha OS MCP without mixing them into the normal `pending` claim:
+
+```
+pyq_claim_flagged(count=5, exam?)  -> flagged rows become 'recheck' (30-min lease); each question carries
+                                      previous_attempt {verdict, key_note, problem, hints, explanation, ...}
+        → model re-solves; if it confirms the key, submits the same explanation JSONL with verdict 'agree'
+          (validate → submit) → row becomes agree → pyq_explain_merge writes it into the content DB
+        → if still unsure/disagree it submits flagged again, keeping the new attempt on the row
+```
+
+- A stale `recheck` lease goes back to flagged review (never into the pending claim).
+- The local explain runner's `flagged.jsonl` entries for questions still without an explanation in prod are
+  pushed into the queue as flagged with their last attempt via `POST /api/tools/pyq/seed-flagged` (NDJSON
+  `{id, exam, payload, attempt}`); already answered ids are skipped by the seeding script
+  (`scripts/pyq/queue/seed_flagged.py` in the workspace).
+
 Planned extension - **key tasks in the same loop** (user idea, 2026-12-16: "whatever's missing: key, explanation..."):
 
 1. Queue items get a kind (`key` or `explain`), inferred from the payload (no answer → key task).
