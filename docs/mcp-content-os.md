@@ -186,6 +186,48 @@ the id prefix; `pyq_claim_batch` / `pyq_claim_flagged` take `kind=key|explain` a
 `task`; a key result is `agree` when `confidence >= 0.8`, else flagged; `pyq_status` adds `key_tasks` counts.
 Seed with `pyq_explain_queue_add kind=key` (questions with `answer_source = none`).
 
+### 6.2 Flag review findings and fixes (2026-12-18)
+
+The user ran batches through the Pariksha MCP and asked why so much was flagged. A look at the 60 most recent
+flagged rows (108 flagged in all) showed:
+
+| Pattern | Share of the 60 | Cause | Fix |
+|---|---|---|---|
+| "No answer key present" on an explain task | 14 | 562 pending explain rows were seeded before keys existed (`answer` empty); they were served as plain explain tasks | claims are rebuilt from the content DB; keyless rows become `key_explain` (below) |
+| "alt text is incomplete, needs visual check" | ~15 | queue payloads are snapshots: 904 of 1089 figures carried only a local path (`figures/x.png`), no URL; prod has URLs for every figure | every figure gets a 10-minute presigned `view_url`; `pyq_figure_view` returns the image inline |
+| official key wrong (arithmetic slip, factor 2/3, swapped curves) | ~20 | real key errors in the published paper, or our transcription | dispute case (below) |
+| garbled transcription (lost `\sqrt`, overdots, `1/0`, duplicated options, wrong signs) | ~10 | text-layer extraction of maths | dispute ruling `question_defective` + `fix`; fix the text, then `pyq_requeue` |
+| wrong figure attached (belongs to another question) | 3 | segmentation | recrop from the source PDF on outdev, `pyq_figure_replace`, `pyq_requeue` |
+| ambiguous wording / no option matches / unit typo | ~8 | the paper itself | `question_defective` or `unresolvable`: a human decides |
+
+The last three can't be solved by rereading the PDF or recropping alone. Note also that TIFR iPhD and PhD papers
+share questions (`tifr_2016_iphd_qA5` and `tifr_2016_phd_qA5`), so one fix usually applies to both ids.
+
+What changed:
+- **Fresh claims** (outsie `pyq_explain_queue.refresh_claim`, run by the Pariksha MCP proxy on
+  `pyq_claim_batch` / `pyq_claim_flagged`): each question is rebuilt from the content DB (stem, options, key,
+  figures, `answer_source`, `paper`). The queue keeps `task`, `headstart`, `previous_attempt` and `requeue_note`.
+- **Figures**: `view_url` = 10-minute presigned GET on the public `pariksha` bucket (outsie env `R2_*`).
+  `pyq_figure_view {qid, index}` returns an MCP image block. `pyq_figure_replace {qid, index, content_base64,
+  alt_text}` uploads a recrop as `pyq/<paper>/<qid>_f<n>_r<ts>.png` (the old object stays; old URL in `admin_audit`).
+- **`key_explain`** (explain task for a question with `answer_source = none`): find the official key first (outdev
+  workspace `data/pyqs/<exam>/`, `data/pyq_keys_pdf/`; TIFR prints the right option greyed/ticked), then official
+  sites, and only then work it out. The explain line adds `key`, `key_source` (`official_pdf | official_web | ai`)
+  and `key_evidence` (required for official). The merge writes the key (`official_key` or `ai_key`) and the
+  explanation together.
+- **Dispute cases** (`dispute:<question id>`): a flagged explain submission opens one, seeded with the flag reason
+  as `headstart` (verdict, key_note, problem) and placed near the front (priority 50). The solver checks that
+  claim instead of re-solving blind: `{id, ruling, why (20+ words), confidence, key?, fix?, explanation?, hints?,
+  key_equations?}`. `key_correct` (conf >= 0.8) and `key_wrong` (conf >= 0.9, needs `key`) become agree and merge;
+  `key_wrong` replaces the key as `ai_key` and audit-logs the old one. `question_defective` (needs `fix`) and
+  `unresolvable` stay flagged for a human. An explain row that later agrees voids its open dispute. The 108 rows
+  that were already flagged were backfilled (`POST /api/tools/pyq/open-disputes`). Counts: `dispute_cases`.
+- **Requeue to the front**: `pyq_queue.priority` (claims order by `priority DESC`, then exam tier, then id);
+  `pyq_requeue {ids, front=true, note}` puts any row back to pending above everything else, keeping its result
+  as `previous_attempt`.
+- **Auto-merge**: `pyq_submit_batch` through the Pariksha MCP merges agreed results into the content DB right
+  away (explanation + hints + key_equations + keys). `pyq_explain_merge` still works by hand.
+
 ## 7. Loop B: exam & book PDF parsing (`pdf_*` + `exam_*`)
 
 ### 7.1 Scout
@@ -233,6 +275,8 @@ save it into the KB source tree `repo/<skill>/` so it can be ingested like any o
 | `pdf_crop_figure` | `{r2_key, url (1 h), bytes, width, height, dpi, clip}` |
 | Explanation JSONL | `{id, verdict, hints[], explanation, key_equations[{latex,name,when}], key_note}` |
 | Key JSONL | `{id: "key:<qid>", key: "C" / "A,C" / "42" / "1.2:1.4", why (20+ words), confidence 0..1}` |
+| key_explain JSONL | explanation JSONL + `key`, `key_source` (`official_pdf \| official_web \| ai`), `key_evidence` |
+| Dispute JSONL | `{id: "dispute:<qid>", ruling: key_correct \| key_wrong \| question_defective \| unresolvable, why, confidence, key?, fix?, explanation?, hints?, key_equations?}` |
 | Exam set | Pariksha `ExamConfig` `{name, sections[{name, questions[]}]}` or `Question[]` |
 | Question | `{question, options[{label, value}], answer_label / answer_labels / answer_value / answer_range, marks, negative, section, key_equations, hints, explanation_source, figures}` |
 | Book Markdown | front matter (`skill`, `title`, `source`, `pages`), chapters as headings, `$...$`/`$$...$$` maths |
@@ -245,7 +289,8 @@ save it into the KB source tree `repo/<skill>/` so it can be ingested like any o
 | R2 `outstagram` | `agentcyto-pdf/<file>` uploaded working PDFs | permanent (manual cleanup) |
 | R2 `outstagram` | `agentcyto-pdf/figures/<sha16>.png` crops, content-addressed | permanent |
 | BFF `/state/exams` | `exam_*` drafts (`<slug>.json`) | until published |
-| BFF SQLite `agentcyto.db` | `pyq_queue` (payload, status, claimed_at, result), leases, jobs | operational |
+| BFF SQLite `agentcyto.db` | `pyq_queue` (payload, status, claimed_at, result, priority), leases, jobs | operational |
+| R2 `pariksha` (public) | `pyq/<paper>/<qid>_f<n>.png` figures; recrops `..._f<n>_r<ts>.png` | permanent |
 | KB `repo/<skill>/` | Markdown books after submission | permanent |
 
 Queue statuses: `pending → claimed → agree | flagged → merged`, plus `void` (dropped from the work queue,
