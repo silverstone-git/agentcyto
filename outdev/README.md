@@ -7,7 +7,7 @@ pariksha): files, git, Python/JS, Postgres (prod + staging), Cloud Run deploys, 
 ## Connect
 MCP URL `https://t.aryan.cfd/outdev/mcp`, OAuth client id/secret from the laptop's `env/env.outdevmcp.txt`
 (`OUTSTAGRAM_DEV_OAUTH_CLIENT_ID` / `OUTSGRAM_DEV_OAUTH_CLIENT_SECRET`). Grants: authorization_code + PKCE S256
-(redirect hosts: claude.ai, claude.com, anthropic.com, gemini/google, chatgpt/openai, localhost), refresh_token,
+(redirect hosts: claude.ai, claude.com, anthropic.com, gemini/google, oauth-redirect.googleusercontent.com, chatgpt/openai, localhost), refresh_token,
 client_credentials. The client id contains `:`; Basic auth accepts it raw or form-encoded.
 
 ## Credentials: all scoped to `~/cyto/outstagram-workspace/.devmcp/` (mode 711; subdirs 700)

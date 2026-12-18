@@ -54,7 +54,7 @@ PROD_TRIGGER = os.environ.get("OUTDEV_PROD_TRIGGER", "rmgpgab-outsie-asia-northe
 SERVER_REPO = WORKSPACE / "outstagram-server"
 MAX_OUT = 60_000
 ACCESS_MINUTES, REFRESH_DAYS = 60, 30
-_DEFAULT_HOSTS = ("claude.ai,claude.com,anthropic.com,gemini.google.com,google.com,chatgpt.com,openai.com,"
+_DEFAULT_HOSTS = ("claude.ai,claude.com,anthropic.com,gemini.google.com,google.com,oauth-redirect.googleusercontent.com,chatgpt.com,openai.com,"
                   "localhost,127.0.0.1")
 SERVICES = {"prod": "outsie", "staging": "outsie-staging"}
 SECRET_NAMES = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASS|DSN|URL|CREDENTIAL|AUTH)", re.I)
