@@ -84,6 +84,14 @@ TOOL_DEFS.append({
     },
 })
 
+TOOL_DEFS.append({
+    "name": "pyq_needs_human",
+    "description": "List queue rows held for a human (flagged twice, or ruled question_defective / unresolvable), "
+                   "with the last attempt's reason. AI claims never serve them; fix the question, then pyq_requeue.",
+    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 10},
+                                                     "offset": {"type": "integer", "default": 0}}},
+})
+
 TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 
 # Key tasks (mcp-content-os.md section 6): questions with no answer key are queued as `key:<question id>` (the
@@ -100,6 +108,12 @@ DISPUTE_RULINGS = ("key_correct", "key_wrong", "question_defective", "unresolvab
 DISPUTE_AGREE_CONFIDENCE = {"key_correct": 0.8, "key_wrong": 0.9}
 KEY_SOURCES = ("official_pdf", "official_web", "ai")
 FRONT_PRIORITY = 100
+# No flag -> reflag loops (user, 2026-12-18): every flagged submission counts an attempt. At MAX_FLAGS, or on a
+# question_defective / unresolvable ruling, the row goes to 'needs_human' and no AI claim serves it again; a
+# human fixes the question and pyq_requeue resets the count. A flagged explain row whose dispute case exists
+# becomes 'disputed' (the dispute is the one place it is worked, never the flagged review as well).
+MAX_FLAGS = 2
+HUMAN_RULINGS = ("question_defective", "unresolvable")
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 
 
@@ -278,7 +292,29 @@ def open_disputes_for_flagged(db: DB) -> dict[str, Any]:
                 continue
             if isinstance(obj, dict) and _open_dispute(c, r["id"], obj, now):
                 opened += 1
+            c.execute("UPDATE pyq_queue SET status = 'disputed', updated_at = ? WHERE id = ? AND status = 'flagged' "
+                      "AND EXISTS (SELECT 1 FROM pyq_queue d WHERE d.id = ?)", (now, r["id"], DISPUTE_PREFIX + r["id"]))
     return {"opened": opened, "flagged_seen": len(rows), "queue": _status(db)}
+
+
+def _needs_human(db: DB, args: dict[str, Any]) -> dict[str, Any]:
+    """Rows the AI may not claim again: the question needs a human fix (text, key, figure), then pyq_requeue."""
+    limit = max(1, min(50, int(args.get("limit") or 10)))
+    offset = max(0, int(args.get("offset") or 0))
+    rows = db.conn().execute(
+        f"SELECT id, exam, result, attempts FROM pyq_queue WHERE status = 'needs_human' "
+        f"ORDER BY {EXAM_PRIORITY}, id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            res = json.loads(r["result"]) if r["result"] else {}
+        except Exception:
+            res = {}
+        out.append({"id": r["id"], "exam": r["exam"], "attempts": r["attempts"],
+                    "last": {k: res[k] for k in ("ruling", "verdict", "key_note", "problem", "why", "fix", "key",
+                                                 "confidence") if k in res}})
+    total = db.conn().execute("SELECT COUNT(*) AS n FROM pyq_queue WHERE status = 'needs_human'").fetchone()["n"]
+    return {"total": total, "items": out}
 
 
 def _requeue(db: DB, args: dict[str, Any]) -> dict[str, Any]:
@@ -304,7 +340,7 @@ def _requeue(db: DB, args: dict[str, Any]) -> dict[str, Any]:
             if isinstance(p, dict) and note:
                 p["requeue_note"] = note
             c.execute("UPDATE pyq_queue SET status = 'pending', claimed_at = NULL, priority = ?, payload = ?, "
-                      "updated_at = ? WHERE id = ?", (prio, json.dumps(p, ensure_ascii=False), now, qid))
+                      "attempts = 0, updated_at = ? WHERE id = ?", (prio, json.dumps(p, ensure_ascii=False), now, qid))
             done.append(qid)
     return {"requeued": done, "missing": missing, "front": front, "queue": _status(db)}
 
@@ -313,7 +349,8 @@ def _status(db: DB) -> dict[str, Any]:
     rows = db.conn().execute(
         "SELECT status, COUNT(*) AS n FROM pyq_queue GROUP BY status"
     ).fetchall()
-    counts = {"pending": 0, "claimed": 0, "recheck": 0, "agree": 0, "flagged": 0, "merged": 0, "void": 0}
+    counts = {"pending": 0, "claimed": 0, "recheck": 0, "agree": 0, "flagged": 0, "disputed": 0, "needs_human": 0,
+              "merged": 0, "void": 0}
     for r in rows:
         counts[r["status"]] = r["n"]
     counts["total"] = sum(counts.values())
@@ -516,32 +553,46 @@ def _submit_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     now = time.time()
     agree_n = 0
     flagged_n = 0
+    human_n = 0
     disputes = 0
     with db.conn() as c:
         for obj in items:
             qid = obj["id"].strip()
             kind = kind_of(qid)
+            row = c.execute("SELECT attempts FROM pyq_queue WHERE id = ?", (qid,)).fetchone()
+            attempts = int(row["attempts"] or 0) if row else 0
             if kind == "key":
                 obj = {**obj, "kind": "key"}
                 status = "agree" if obj["confidence"] >= KEY_AGREE_CONFIDENCE else "flagged"
             elif kind == "dispute":
                 obj = {**obj, "kind": "dispute"}
                 status = _dispute_status(obj)
+                if status == "flagged" and obj.get("ruling") in HUMAN_RULINGS:
+                    status = "needs_human"
             else:
                 status = "agree" if obj.get("verdict") == "agree" else "flagged"
-                if status == "flagged" and _open_dispute(c, qid, obj, now):
-                    disputes += 1
+                if status == "flagged":
+                    if _open_dispute(c, qid, obj, now):
+                        disputes += 1
+                    if c.execute("SELECT 1 FROM pyq_queue WHERE id = ?", (DISPUTE_PREFIX + qid,)).fetchone():
+                        status = "disputed"
                 elif status == "agree":  # solved after all: an open dispute case for it is moot
                     c.execute("UPDATE pyq_queue SET status = 'void', updated_at = ? WHERE id = ? "
                               "AND status IN ('pending','claimed')", (now, DISPUTE_PREFIX + qid))
+            if status == "flagged":
+                attempts += 1
+                if attempts >= MAX_FLAGS:
+                    status = "needs_human"
             if status == "agree":
                 agree_n += 1
+            elif status == "needs_human":
+                human_n += 1
             else:
                 flagged_n += 1
             res_json = json.dumps(obj, ensure_ascii=False)
             cur = c.execute(
-                "UPDATE pyq_queue SET status = ?, result = ?, updated_at = ? WHERE id = ?",
-                (status, res_json, now, qid),
+                "UPDATE pyq_queue SET status = ?, result = ?, attempts = ?, updated_at = ? WHERE id = ?",
+                (status, res_json, attempts, now, qid),
             )
             if cur.rowcount == 0:
                 c.execute(
@@ -550,7 +601,7 @@ def _submit_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
                 )
     st = _status(db)
     return {"ok": True, "submitted": len(items), "agree": agree_n, "flagged": flagged_n,
-            "disputes_opened": disputes, "queue": st}
+            "needs_human": human_n, "disputes_opened": disputes, "queue": st}
 
 
 def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str, bool]:
@@ -567,6 +618,8 @@ def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str,
             out = {"valid": len(errors) == 0, "checked": len(items), "errors": errors}
         elif name == "pyq_submit_batch":
             out = _submit_batch(db, args)
+        elif name == "pyq_needs_human":
+            out = _needs_human(db, args)
         elif name == "pyq_requeue":
             out = _requeue(db, args)
         else:

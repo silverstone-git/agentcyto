@@ -609,6 +609,14 @@ async def pyq_requeue_http(request: Request):
     return Response(text, status_code=400 if is_err else 200, media_type="application/json")
 
 
+@app.post("/api/tools/pyq/needs-human")
+async def pyq_needs_human_http(request: Request):
+    """Rows held for a human fix (Pariksha OS MCP pyq_needs_human)."""
+    args = await request.json() if (await request.body()) else {}
+    text, is_err = pyq_mcp.call_tool(db, "pyq_needs_human", args)
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
+
+
 @app.post("/api/tools/pyq/open-disputes")
 async def pyq_open_disputes_http():
     """Backfill dispute cases for flagged explain rows (idempotent)."""

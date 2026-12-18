@@ -76,7 +76,7 @@ again = {"id": "gate_2023_q19", "verdict": "unsure", "hints": ["Low-T heat capac
 out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(again)})[0])
 assert out["ok"] and out["flagged"] == 1, out
 with d.conn() as c:
-    assert c.execute("SELECT status FROM pyq_queue WHERE id='gate_2023_q19'").fetchone()["status"] == "flagged"
+    assert c.execute("SELECT status FROM pyq_queue WHERE id='gate_2023_q19'").fetchone()["status"] == "disputed"  # its dispute case takes over
 
 # --- key tasks (questions without an answer key) ----------------------------------------------------------
 opts = [{"label": x, "text_md": x.lower()} for x in "ABCD"]
@@ -183,3 +183,32 @@ assert pyq_mcp.open_disputes_for_flagged(d)["opened"] >= 1
 assert pyq_mcp.open_disputes_for_flagged(d)["opened"] == 0
 assert pyq_mcp._status(d)["dispute_cases"].get("pending", 0) >= 1
 print("dispute / keyless / requeue OK")
+
+# --- no flag -> reflag loops ----------------------------------------------------------------------------------
+d = make_db()
+add(d, "tifr_y_q1", "TIFR_GS", "claimed", payload={"id": "tifr_y_q1", "exam": "TIFR_GS", **mcq, "answer": {"labels": ["A"]}})
+line = {"id": "tifr_y_q1", "verdict": "unsure", "key_note": "options garbled", **GOOD}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(line)})[0])
+assert out["disputes_opened"] == 1, out
+st = pyq_mcp._status(d)
+assert st["disputed"] == 1 and st["flagged"] == 0, st          # the explain row is not in the flagged review
+assert json.loads(pyq_mcp.call_tool(d, "pyq_claim_flagged", {"count": 5})[0])["claimed"] == 0
+# a defective ruling goes straight to a human, never back to the AI
+q = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 1})[0])["questions"][0]
+assert q["id"] == "dispute:tifr_y_q1"
+bad = {"id": q["id"], "ruling": "question_defective", "why": "w " * 25, "confidence": 0.9, "fix": "restore sqrt"}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(bad)})[0])
+assert out["needs_human"] == 1, out
+assert json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 5})[0])["claimed"] == 0
+assert json.loads(pyq_mcp.call_tool(d, "pyq_claim_flagged", {"count": 5})[0])["claimed"] == 0
+nh = json.loads(pyq_mcp.call_tool(d, "pyq_needs_human", {})[0])
+assert nh["total"] == 1 and nh["items"][0]["last"]["fix"] == "restore sqrt", nh
+# a low-confidence ruling may be flagged once; the second flag ends at needs_human
+pyq_mcp.call_tool(d, "pyq_requeue", {"ids": ["dispute:tifr_y_q1"], "note": "sqrt restored"})
+low = {"id": "dispute:tifr_y_q1", "ruling": "key_wrong", "key": "B", "why": "w " * 25, "confidence": 0.5}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(low)})[0])
+assert out["flagged"] == 1, out
+pyq_mcp.call_tool(d, "pyq_claim_flagged", {"count": 1})
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(low)})[0])
+assert out["needs_human"] == 1 and pyq_mcp._status(d)["needs_human"] == 1, out
+print("loop cap OK")

@@ -297,6 +297,7 @@ class DB:
             for ddl in (  # lightweight migrations
                 "ALTER TABLE jobs ADD COLUMN kb_docs TEXT",            # KB docs attached to a job
                 "ALTER TABLE pyq_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",  # requeue front: claimed first
+                "ALTER TABLE pyq_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",  # flags so far (loop cap)
                 "ALTER TABLE jobs ADD COLUMN options TEXT",            # JSON: system_prompt, temperature, byok (no key)
                 "ALTER TABLE messages ADD COLUMN meta TEXT",           # JSON: retrieval hits, trace, thinking
                 "ALTER TABLE messages ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",  # compressed/cleared out of context
