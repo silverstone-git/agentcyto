@@ -212,3 +212,16 @@ pyq_mcp.call_tool(d, "pyq_claim_flagged", {"count": 1})
 out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(low)})[0])
 assert out["needs_human"] == 1 and pyq_mcp._status(d)["needs_human"] == 1, out
 print("loop cap OK")
+
+# figures filter: none skips rows with figures or "(figure" placeholders; only claims just those
+d = make_db()
+add(d, "f_plain", "GATE_PH", "pending", payload={"id": "f_plain", "question_md": "Find x.", "figures": []})
+add(d, "f_fig", "GATE_PH", "pending", payload={"id": "f_fig", "question_md": "Graph", "figures": [{"url": "u"}]})
+add(d, "f_placeholder", "GATE_PH", "pending",
+    payload={"id": "f_placeholder", "options": [{"label": "A", "text_md": "(figure)"}], "figures": []})
+add(d, "f_nofield", "GATE_PH", "pending", payload={"id": "f_nofield", "question_md": "No figures key"})
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 10, "figures": "none"})[0])
+assert {q["id"] for q in out["questions"]} == {"f_plain", "f_nofield"}, out
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 10, "figures": "only"})[0])
+assert {q["id"] for q in out["questions"]} == {"f_fig", "f_placeholder"}, out
+print("figures filter OK")

@@ -10,6 +10,8 @@ from typing import Any
 from db import DB
 
 LEASE_SECONDS = 1800  # 30 minutes before a claimed item can be reclaimed
+FIGURES_ARG_DOC = ("Optional: none = skip questions with figures (use this if your client cannot show MCP images), "
+                   "only = just figure questions, any = default.")
 
 _OPTION_LEAK_RE = re.compile(r"\boption\s*\(?[a-d1-4]\)?|\([a-d]\)\s+is\s+(correct|wrong|right)", re.IGNORECASE)
 
@@ -28,6 +30,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
                 "count": {"type": "integer", "description": "Number of questions to claim (1-20, default 10).", "default": 10},
                 "exam": {"type": "string", "description": "Optional exam filter (e.g. 'gate', 'tifr', 'csir')."},
                 "kind": {"type": "string", "enum": ["key", "explain", "dispute"], "description": "Optional: only key tasks (questions without an answer key), only explanation tasks, or only dispute cases (a flagged question re-examined from the flag reason)."},
+                "figures": {"type": "string", "enum": ["any", "none", "only"], "default": "any", "description": FIGURES_ARG_DOC},
             },
         },
     },
@@ -41,6 +44,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
             "properties": {
                 "count": {"type": "integer", "description": "Number of flagged questions to claim (1-20, default 5).", "default": 5},
                 "exam": {"type": "string", "description": "Optional exam filter (e.g. 'gate', 'tifr', 'jest', 'csir')."},
+                "figures": {"type": "string", "enum": ["any", "none", "only"], "default": "any", "description": FIGURES_ARG_DOC},
             },
         },
     },
@@ -387,7 +391,7 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     if exam:
         where += " AND LOWER(COALESCE(exam, '')) LIKE ?"
         params.append(f"%{exam}%")
-    where += _kind_where(kind)
+    where += _kind_where(kind) + _figures_where(args.get("figures"))
 
     with db.conn() as c:
         rows = c.execute(
@@ -428,6 +432,21 @@ DISPUTE_TASK_NOTE = ("Questions with task 'dispute' were flagged by an earlier s
                      "key stands; add the full explanation/hints/key_equations so it can be published), key_wrong "
                      "(give the correct 'key' + full explanation; needs confidence >= 0.9), question_defective "
                      "(text/options/figure are broken: say what to fix in 'fix') or unresolvable. why = 20+ words.")
+
+
+# A row "has figures" when its payload carries any figure, or its text points at a picture that is missing
+# ("(figure)" placeholders). figures=none is for clients that cannot see images (e.g. Gemini drops MCP image blocks).
+_HAS_FIG = ("(COALESCE(json_array_length(json_extract(payload, '$.figures')), 0) > 0 "
+            "OR payload LIKE '%(figure%')")
+
+
+def _figures_where(figures: Any) -> str:
+    f = str(figures or "any").strip().lower()
+    if f == "none":
+        return f" AND NOT {_HAS_FIG}"
+    if f == "only":
+        return f" AND {_HAS_FIG}"
+    return ""
 
 
 def _kind_where(kind: str) -> str:
@@ -479,7 +498,7 @@ def _claim_flagged(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     if exam:
         where += " AND LOWER(COALESCE(exam, '')) LIKE ?"
         params.append(f"%{exam}%")
-    where += _kind_where((args.get("kind") or "").strip().lower())
+    where += _kind_where((args.get("kind") or "").strip().lower()) + _figures_where(args.get("figures"))
     with db.conn() as c:
         rows = c.execute(
             f"SELECT id, payload, result FROM pyq_queue WHERE {where} ORDER BY priority DESC, {EXAM_PRIORITY}, id LIMIT ?",
