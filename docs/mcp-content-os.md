@@ -180,7 +180,11 @@ Planned extension - **key tasks in the same loop** (user idea, 2026-12-16: "what
    with `answer_source="ai_key"`, and immediately queues the explanation task for that question.
 5. The Pariksha admin tab gains a "key" count; the Merge button handles both result types.
 
-Status: designed, not built.
+Status: built 2026-12-18 (agentcyto `pyq_mcp.py` + outstagram-server `pyq_explain_queue.py`). As built: key
+tasks are queue rows `key:<question id>` (the explain row keeps the bare id, so both can exist); kind comes from
+the id prefix; `pyq_claim_batch` / `pyq_claim_flagged` take `kind=key|explain` and tag each question with
+`task`; a key result is `agree` when `confidence >= 0.8`, else flagged; `pyq_status` adds `key_tasks` counts.
+Seed with `pyq_explain_queue_add kind=key` (questions with `answer_source = none`).
 
 ## 7. Loop B: exam & book PDF parsing (`pdf_*` + `exam_*`)
 
@@ -228,7 +232,7 @@ save it into the KB source tree `repo/<skill>/` so it can be ingested like any o
 | `pdf_extract_text` | `{pages: [{page, text, blocks: [{bbox: [x0,y0,x1,y1], text}]}], truncated}` |
 | `pdf_crop_figure` | `{r2_key, url (1 h), bytes, width, height, dpi, clip}` |
 | Explanation JSONL | `{id, verdict, hints[], explanation, key_equations[{latex,name,when}], key_note}` |
-| Key JSONL (planned) | `{id, key, why, confidence}` |
+| Key JSONL | `{id: "key:<qid>", key: "C" / "A,C" / "42" / "1.2:1.4", why (20+ words), confidence 0..1}` |
 | Exam set | Pariksha `ExamConfig` `{name, sections[{name, questions[]}]}` or `Question[]` |
 | Question | `{question, options[{label, value}], answer_label / answer_labels / answer_value / answer_range, marks, negative, section, key_equations, hints, explanation_source, figures}` |
 | Book Markdown | front matter (`skill`, `title`, `source`, `pages`), chapters as headings, `$...$`/`$$...$$` maths |

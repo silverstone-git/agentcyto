@@ -78,5 +78,48 @@ assert out["ok"] and out["flagged"] == 1, out
 with d.conn() as c:
     assert c.execute("SELECT status FROM pyq_queue WHERE id='gate_2023_q19'").fetchone()["status"] == "flagged"
 
+# --- key tasks (questions without an answer key) ----------------------------------------------------------
+opts = [{"label": x, "text_md": x.lower()} for x in "ABCD"]
+add(d, "key:gate_2009_q12", "GATE_PH", "pending",
+    payload={"id": "key:gate_2009_q12", "task": "key", "exam": "GATE_PH", "qtype": "MCQ", "options": opts, "answer": {}})
+add(d, "key:gate_2009_q40", "GATE_PH", "pending",
+    payload={"id": "key:gate_2009_q40", "task": "key", "exam": "GATE_PH", "qtype": "NAT", "options": [], "answer": {}})
+add(d, "key:gate_2010_q30", "GATE_PH", "pending",
+    payload={"id": "key:gate_2010_q30", "exam": "GATE_PH", "qtype": "MSQ", "options": opts, "answer": {}})
+add(d, "gate_2009_q13", "GATE_PH", "pending")
+
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 10, "kind": "key"})[0])
+assert out["claimed"] == 3 and all(q["task"] == "key" for q in out["questions"]) and "key_task" in out, out
+assert all(q["id"].startswith("key:") for q in out["questions"])
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 10, "kind": "explain"})[0])
+assert [q["id"] for q in out["questions"]] == ["gate_2009_q13"] and out["questions"][0]["task"] == "explain", out
+
+why = " ".join(["step"] * 25)
+assert pyq_mcp.check_key("C", "MCQ", list("ABCD")) is None
+assert pyq_mcp.check_key("E", "MCQ", list("ABCD")) and pyq_mcp.check_key("A,B", "MCQ", list("ABCD"))
+assert pyq_mcp.check_key("a, c", "MSQ", list("ABCD")) is None and pyq_mcp.check_key("A,A", "MSQ", list("ABCD"))
+assert pyq_mcp.check_key("42", "NAT", []) is None and pyq_mcp.check_key("1.2:1.4", "NAT", []) is None
+assert pyq_mcp.check_key("1.4:1.2", "NAT", []) and pyq_mcp.check_key("C", "NAT", [])
+
+bad = [{"id": "key:gate_2009_q12", "key": "E", "why": why, "confidence": 0.9},
+       {"id": "key:gate_2009_q40", "key": "12.5", "why": "too short", "confidence": 1.5}]
+out = json.loads(pyq_mcp.call_tool(d, "pyq_validate_batch", {"jsonl": "\n".join(json.dumps(x) for x in bad)})[0])
+assert not out["valid"] and len(out["errors"]) == 3, out  # bad label, short why, confidence range
+
+good = [{"id": "key:gate_2009_q12", "key": "C", "why": why, "confidence": 0.95},
+        {"id": "key:gate_2009_q40", "key": "12.4:12.6", "why": why, "confidence": 0.9},
+        {"id": "key:gate_2010_q30", "key": "A,D", "why": why, "confidence": 0.5}]
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": "\n".join(json.dumps(x) for x in good)})[0])
+assert out["ok"] and out["agree"] == 2 and out["flagged"] == 1, out
+with d.conn() as c:
+    r = c.execute("SELECT status, result FROM pyq_queue WHERE id='key:gate_2009_q12'").fetchone()
+    assert r["status"] == "agree" and json.loads(r["result"])["kind"] == "key"
+st = pyq_mcp._status(d)
+assert st["key_tasks"] == {"agree": 2, "flagged": 1}, st
+
+# a flagged key task comes back for review with its previous key attached
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_flagged", {"count": 5, "kind": "key"})[0])
+assert out["claimed"] == 1 and out["questions"][0]["previous_attempt"]["key"] == "A,D", out
+
 # export/ack helpers keep working for agree/flagged
 print("pyq_queue: all checks passed")

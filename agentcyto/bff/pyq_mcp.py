@@ -27,6 +27,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
             "properties": {
                 "count": {"type": "integer", "description": "Number of questions to claim (1-20, default 10).", "default": 10},
                 "exam": {"type": "string", "description": "Optional exam filter (e.g. 'gate', 'tifr', 'csir')."},
+                "kind": {"type": "string", "enum": ["key", "explain"], "description": "Optional: only key tasks (questions without an answer key) or only explanation tasks."},
             },
         },
     },
@@ -69,6 +70,73 @@ TOOL_DEFS: list[dict[str, Any]] = [
 
 TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 
+# Key tasks (mcp-content-os.md section 6): questions with no answer key are queued as `key:<question id>` (the
+# explain row for the same question keeps the bare id). The model returns {id, key, why, confidence}; the server
+# merge writes the key (answer_source=ai_key) and queues the explanation next.
+KEY_PREFIX = "key:"
+KEY_AGREE_CONFIDENCE = 0.8  # below this a key result is held back as flagged for a second look
+_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def kind_of(qid: str) -> str:
+    return "key" if qid.startswith(KEY_PREFIX) else "explain"
+
+
+def check_key(key: Any, qtype: str | None, labels: list[str] | None) -> str | None:
+    """None if `key` is a valid answer for the question, else the problem. MCQ 'C'; MSQ 'A,C'; NAT '42' or
+    '1.2:1.4' (inclusive range)."""
+    if not isinstance(key, (str, int, float)) or not str(key).strip():
+        return "'key' must be a non-empty string"
+    k = str(key).strip().upper().replace(" ", "")
+    qt = (qtype or "").upper()
+    if qt in ("MCQ", "MSQ"):
+        got = [x for x in k.split(",") if x]
+        allowed = [str(x).upper() for x in labels or []] or list("ABCD")
+        if not got or any(x not in allowed for x in got):
+            return f"'key' must use the option labels {allowed} (got {key!r})"
+        if len(set(got)) != len(got):
+            return "'key' repeats a label"
+        if qt == "MCQ" and len(got) != 1:
+            return "MCQ 'key' must be exactly one label"
+        return None
+    if qt == "NAT":
+        if re.fullmatch(_NUM, k):
+            return None
+        m = re.fullmatch(f"({_NUM}):({_NUM})", k)
+        if m and float(m.group(1)) <= float(m.group(2)):
+            return None
+        return f"NAT 'key' must be a number or 'min:max' (got {key!r})"
+    return None if qt == "" else f"unknown question type {qtype!r}"
+
+
+def _payload_of(db: DB | None, qid: str) -> dict[str, Any]:
+    if db is None:
+        return {}
+    row = db.conn().execute("SELECT payload FROM pyq_queue WHERE id = ?", (qid,)).fetchone()
+    try:
+        p = json.loads(row["payload"]) if row else {}
+    except Exception:
+        p = {}
+    return p if isinstance(p, dict) else {}
+
+
+def _key_errors(obj: dict[str, Any], idx: int, qid: str, db: DB | None) -> list[str]:
+    errs = []
+    for req in ("key", "why", "confidence"):
+        if req not in obj:
+            errs.append(f"Line {idx} ({qid}): missing '{req}'")
+    p = _payload_of(db, qid)
+    labels = [str(o.get("label")) for o in p.get("options") or [] if isinstance(o, dict) and o.get("label")]
+    if "key" in obj and (e := check_key(obj["key"], p.get("qtype"), labels)):
+        errs.append(f"Line {idx} ({qid}): {e}")
+    why = obj.get("why") or ""
+    if not isinstance(why, str) or len(why.split()) < 20:
+        errs.append(f"Line {idx} ({qid}): 'why' too short (<20 words): show the working that fixes the key")
+    conf = obj.get("confidence")
+    if not isinstance(conf, (int, float)) or isinstance(conf, bool) or not 0 <= conf <= 1:
+        errs.append(f"Line {idx} ({qid}): 'confidence' must be a number in [0, 1]")
+    return errs
+
 
 def _status(db: DB) -> dict[str, Any]:
     rows = db.conn().execute(
@@ -78,6 +146,10 @@ def _status(db: DB) -> dict[str, Any]:
     for r in rows:
         counts[r["status"]] = r["n"]
     counts["total"] = sum(counts.values())
+    keys = db.conn().execute(
+        f"SELECT status, COUNT(*) AS n FROM pyq_queue WHERE id LIKE '{KEY_PREFIX}%' GROUP BY status"
+    ).fetchall()
+    counts["key_tasks"] = {r["status"]: r["n"] for r in keys}
     return counts
 
 
@@ -94,6 +166,7 @@ EXAM_PRIORITY = (
 def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     count = max(1, min(20, int(args.get("count") or 10)))
     exam = (args.get("exam") or "").strip().lower()
+    kind = (args.get("kind") or "").strip().lower()
     now = time.time()
     stale_before = now - LEASE_SECONDS
 
@@ -102,6 +175,7 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     if exam:
         where += " AND LOWER(COALESCE(exam, '')) LIKE ?"
         params.append(f"%{exam}%")
+    where += _kind_where(kind)
 
     with db.conn() as c:
         rows = c.execute(
@@ -120,13 +194,39 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     questions = []
     for r in rows:
         try:
-            questions.append(json.loads(r["payload"]))
+            q = json.loads(r["payload"])
         except Exception:
-            questions.append({"id": r["id"], "raw": r["payload"]})
-    return {"claimed": len(questions), "questions": questions}
+            q = {"id": r["id"], "raw": r["payload"]}
+        questions.append(_tag(q, r["id"]))
+    out: dict[str, Any] = {"claimed": len(questions), "questions": questions}
+    if any(kind_of(r["id"]) == "key" for r in rows):
+        out["key_task"] = KEY_TASK_NOTE
+    return out
 
 
-PREVIOUS_KEYS = ("verdict", "key_note", "problem", "hints", "explanation", "key_equations", "at", "served")
+KEY_TASK_NOTE = ("Questions with task 'key' have no answer key yet: solve them and return one line each "
+                 '{"id", "key", "why", "confidence"}: key = "C" (MCQ), "A,C" (MSQ) or "42" / "1.2:1.4" (NAT), '
+                 "using the option labels given; why = the working that fixes the answer (20+ words); confidence = "
+                 f"0..1 (results below {KEY_AGREE_CONFIDENCE} are held back for review). The explanation is queued "
+                 "separately once the key is merged.")
+
+
+def _kind_where(kind: str) -> str:
+    if kind == "key":
+        return f" AND id LIKE '{KEY_PREFIX}%'"
+    if kind == "explain":
+        return f" AND id NOT LIKE '{KEY_PREFIX}%'"
+    return ""
+
+
+def _tag(q: Any, qid: str) -> Any:
+    if isinstance(q, dict):
+        q.setdefault("task", kind_of(qid))
+    return q
+
+
+PREVIOUS_KEYS = ("verdict", "key_note", "problem", "hints", "explanation", "key_equations", "at", "served",
+                 "key", "why", "confidence")
 
 
 def _review_question(payload: str, result: str | None) -> dict[str, Any]:
@@ -158,6 +258,7 @@ def _claim_flagged(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     if exam:
         where += " AND LOWER(COALESCE(exam, '')) LIKE ?"
         params.append(f"%{exam}%")
+    where += _kind_where((args.get("kind") or "").strip().lower())
     with db.conn() as c:
         rows = c.execute(
             f"SELECT id, payload, result FROM pyq_queue WHERE {where} ORDER BY {EXAM_PRIORITY}, id LIMIT ?",
@@ -171,11 +272,11 @@ def _claim_flagged(db: DB, args: dict[str, Any]) -> dict[str, Any]:
                 f"WHERE id IN ({placeholders})",
                 (now, now, *ids),
             )
-    questions = [_review_question(r["payload"], r["result"]) for r in rows]
+    questions = [_tag(_review_question(r["payload"], r["result"]), r["id"]) for r in rows]
     return {"claimed": len(questions), "questions": questions}
 
 
-def _validate_items(jsonl: str) -> tuple[list[dict[str, Any]], list[str]]:
+def _validate_items(jsonl: str, db: DB | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     items: list[dict[str, Any]] = []
     errors: list[str] = []
     lines = [ln.strip() for ln in jsonl.splitlines() if ln.strip()]
@@ -195,6 +296,11 @@ def _validate_items(jsonl: str) -> tuple[list[dict[str, Any]], list[str]]:
         qid = obj.get("id")
         if not isinstance(qid, str) or not qid.strip():
             errors.append(f"Line {idx}: missing/empty 'id'")
+            continue
+
+        if kind_of(qid.strip()) == "key":
+            errors += _key_errors(obj, idx, qid.strip(), db)
+            items.append(obj)
             continue
 
         for req in ("verdict", "hints", "explanation", "key_equations", "key_note"):
@@ -233,7 +339,7 @@ def _validate_items(jsonl: str) -> tuple[list[dict[str, Any]], list[str]]:
 
 def _submit_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     jsonl = args.get("jsonl") or ""
-    items, errors = _validate_items(jsonl)
+    items, errors = _validate_items(jsonl, db)
     if errors:
         return {"ok": False, "submitted": 0, "errors": errors}
 
@@ -243,7 +349,11 @@ def _submit_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     with db.conn() as c:
         for obj in items:
             qid = obj["id"].strip()
-            status = "agree" if obj["verdict"] == "agree" else "flagged"
+            if kind_of(qid) == "key":
+                obj = {**obj, "kind": "key"}
+                status = "agree" if obj["confidence"] >= KEY_AGREE_CONFIDENCE else "flagged"
+            else:
+                status = "agree" if obj.get("verdict") == "agree" else "flagged"
             if status == "agree":
                 agree_n += 1
             else:
@@ -272,7 +382,7 @@ def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str,
         elif name == "pyq_claim_flagged":
             out = _claim_flagged(db, args)
         elif name == "pyq_validate_batch":
-            items, errors = _validate_items(args.get("jsonl") or "")
+            items, errors = _validate_items(args.get("jsonl") or "", db)
             out = {"valid": len(errors) == 0, "checked": len(items), "errors": errors}
         elif name == "pyq_submit_batch":
             out = _submit_batch(db, args)
