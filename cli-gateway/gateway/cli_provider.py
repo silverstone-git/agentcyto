@@ -290,6 +290,59 @@ class Result:
     error: str | None = None
 
 
+# Usage cap for the MAIN Claude login (user, 2026-12-18): never spend more than 95% of the 5-hour window, so the
+# person keeps some for their own Claude Code use. The CLI reports the window on every run (`rate_limit_event` ->
+# rate_limit_info.unifiedWindows.five_hour {utilization 0..1, resetsAt epoch}); the last reading is kept in
+# STATE_DIR, and a new main-account run is refused (as a usage-limit error, so fallback chains move on) while it is
+# at or over the cap and the window has not reset. A run already under way finishes, so the cap can be passed by
+# at most one reply.
+CLAUDE_MAIN_5H_CAP = float(os.environ.get("CLAUDE_MAIN_5H_CAP", "0.95"))
+_USAGE_FILE = os.path.join(STATE_DIR, "claude-main-usage.json")
+_usage_lock = threading.Lock()
+
+
+def _usage_read() -> dict:
+    try:
+        with open(_USAGE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _usage_note(info: dict) -> None:
+    w = ((info.get("unifiedWindows") or {}).get("five_hour") or {})
+    if "utilization" not in w and info.get("rateLimitType") == "five_hour" and info.get("status") != "allowed":
+        w = {"utilization": 1.0, "resetsAt": info.get("resetsAt")}  # rejected without a reading: treat as full
+    if "utilization" not in w:
+        return
+    rec = {"utilization": float(w.get("utilization") or 0), "resets_at": float(w.get("resetsAt") or 0),
+           "at": time.time()}
+    with _usage_lock:
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            tmp = _USAGE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rec, f)
+            os.replace(tmp, _USAGE_FILE)
+        except OSError:
+            pass
+
+
+def claude_main_blocked(now: float | None = None) -> str | None:
+    """The refusal message when the main Claude login is at its 5-hour cap, else None."""
+    if CLAUDE_MAIN_5H_CAP >= 1:
+        return None
+    d = _usage_read()
+    now = time.time() if now is None else now
+    u, reset = float(d.get("utilization") or 0), float(d.get("resets_at") or 0)
+    if u < CLAUDE_MAIN_5H_CAP or (reset and now >= reset):
+        return None
+    when = time.strftime("%H:%M UTC", time.gmtime(reset)) if reset else "the window reset"
+    return (f"claude (main login) usage limit cap: {u:.0%} of the 5-hour window used, cap "
+            f"{CLAUDE_MAIN_5H_CAP:.0%}; resets at {when}")
+
+
 def _status_for(msg: str) -> int:
     low = msg.lower()
     if any(s in low for s in ("rate limit", "usage limit", "hit your limit", "429", "quota", "resource_exhausted",
@@ -445,6 +498,10 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
         session_id = str(uuid.uuid4())
     cwd = os.path.join(WORKSPACE_DIR, workspace_id) if (spec.agent and workspace_id) else spec.cwd
     os.makedirs(cwd, exist_ok=True)
+    main_claude = spec.tool == "claude" and spec.account != "alt"
+    if main_claude and (blocked := claude_main_blocked()):
+        yield Result(error=blocked)
+        return
     argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
     try:
         env = None
@@ -572,7 +629,9 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
                     except json.JSONDecodeError:
                         continue
                     kind = ev.get("type")
-                    if kind == "system" and ev.get("session_id"):
+                    if kind == "rate_limit_event" and main_claude:
+                        _usage_note(ev.get("rate_limit_info") or {})
+                    elif kind == "system" and ev.get("session_id"):
                         res.session_id = ev["session_id"]
                     elif kind == "stream_event":
                         e = ev.get("event") or {}
