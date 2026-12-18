@@ -27,7 +27,7 @@ TOOL_DEFS: list[dict[str, Any]] = [
             "properties": {
                 "count": {"type": "integer", "description": "Number of questions to claim (1-20, default 10).", "default": 10},
                 "exam": {"type": "string", "description": "Optional exam filter (e.g. 'gate', 'tifr', 'csir')."},
-                "kind": {"type": "string", "enum": ["key", "explain"], "description": "Optional: only key tasks (questions without an answer key) or only explanation tasks."},
+                "kind": {"type": "string", "enum": ["key", "explain", "dispute"], "description": "Optional: only key tasks (questions without an answer key), only explanation tasks, or only dispute cases (a flagged question re-examined from the flag reason)."},
             },
         },
     },
@@ -68,6 +68,22 @@ TOOL_DEFS: list[dict[str, Any]] = [
     },
 ]
 
+TOOL_DEFS.append({
+    "name": "pyq_requeue",
+    "description": "Put questions back in the queue as pending (flagged, agree, merged, void...), by default at the "
+                   "FRONT so the next claim picks them up first. The previous attempt is kept and served with the "
+                   "question. Use after fixing a question (recrop, text, key).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "Queue ids (question id, key:<id> or dispute:<id>)."},
+            "front": {"type": "boolean", "default": True},
+            "note": {"type": "string", "description": "What was fixed; shown to the next solver."},
+        },
+        "required": ["ids"],
+    },
+})
+
 TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 
 # Key tasks (mcp-content-os.md section 6): questions with no answer key are queued as `key:<question id>` (the
@@ -75,11 +91,31 @@ TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 # merge writes the key (answer_source=ai_key) and queues the explanation next.
 KEY_PREFIX = "key:"
 KEY_AGREE_CONFIDENCE = 0.8  # below this a key result is held back as flagged for a second look
+# Dispute cases (user, 2026-12-18): a flagged explain result opens `dispute:<question id>`, served with the flag
+# reason as a headstart instead of a blind re-solve. Result {id, ruling, why, confidence, key?, fix?, + optional
+# explanation/hints/key_equations}; key_correct / key_wrong with enough confidence become agree (merged by outsie),
+# question_defective / unresolvable stay flagged for a human with the suggested fix.
+DISPUTE_PREFIX = "dispute:"
+DISPUTE_RULINGS = ("key_correct", "key_wrong", "question_defective", "unresolvable")
+DISPUTE_AGREE_CONFIDENCE = {"key_correct": 0.8, "key_wrong": 0.9}
+KEY_SOURCES = ("official_pdf", "official_web", "ai")
+FRONT_PRIORITY = 100
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 
 
 def kind_of(qid: str) -> str:
-    return "key" if qid.startswith(KEY_PREFIX) else "explain"
+    if qid.startswith(KEY_PREFIX):
+        return "key"
+    if qid.startswith(DISPUTE_PREFIX):
+        return "dispute"
+    return "explain"
+
+
+def base_id(qid: str) -> str:
+    for p in (KEY_PREFIX, DISPUTE_PREFIX):
+        if qid.startswith(p):
+            return qid[len(p):]
+    return qid
 
 
 def check_key(key: Any, qtype: str | None, labels: list[str] | None) -> str | None:
@@ -138,6 +174,141 @@ def _key_errors(obj: dict[str, Any], idx: int, qid: str, db: DB | None) -> list[
     return errs
 
 
+def _explain_errors(obj: dict[str, Any], idx: int, qid: str) -> list[str]:
+    """hints / explanation / key_equations checks, shared by explain items and dispute rulings that carry them."""
+    errors = []
+    hints = obj.get("hints")
+    if not isinstance(hints, list) or not (2 <= len(hints) <= 3) or not all(isinstance(h, str) and h.strip() for h in hints):
+        errors.append(f"Line {idx} ({qid}): 'hints' must be 2 or 3 non-empty strings")
+    expl = obj.get("explanation") or ""
+    if not isinstance(expl, str) or len(expl.split()) < 40:
+        errors.append(f"Line {idx} ({qid}): 'explanation' too short (<40 words)")
+    elif _OPTION_LEAK_RE.search(expl):
+        errors.append(f"Line {idx} ({qid}): 'explanation' leaks option label (e.g. 'option (b)')")
+    keqs = obj.get("key_equations")
+    if not isinstance(keqs, list) or len(keqs) > 3:
+        errors.append(f"Line {idx} ({qid}): 'key_equations' must be a list of 0-3 objects")
+    else:
+        for eq in keqs:
+            if not isinstance(eq, dict) or not all(k in eq for k in ("latex", "name", "when")):
+                errors.append(f"Line {idx} ({qid}): each key_equation needs 'latex', 'name', 'when'")
+                break
+            if "$" in str(eq.get("latex", "")):
+                errors.append(f"Line {idx} ({qid}): key_equation 'latex' must not contain $ delimiters")
+    return errors
+
+
+def _explain_key_errors(obj: dict[str, Any], idx: int, qid: str, db: DB | None) -> list[str]:
+    """Keyless explain tasks may carry the key they established: key + key_source (+ key_evidence if official)."""
+    if "key" not in obj:
+        return []
+    errs = []
+    p = _payload_of(db, qid)
+    labels = [str(o.get("label")) for o in p.get("options") or [] if isinstance(o, dict) and o.get("label")]
+    if e := check_key(obj["key"], p.get("qtype"), labels):
+        errs.append(f"Line {idx} ({qid}): {e}")
+    src = obj.get("key_source")
+    if src not in KEY_SOURCES:
+        errs.append(f"Line {idx} ({qid}): 'key_source' must be one of {list(KEY_SOURCES)} when 'key' is given")
+    elif src != "ai" and len(str(obj.get("key_evidence") or "").split()) < 5:
+        errs.append(f"Line {idx} ({qid}): 'key_evidence' must say where the official key was found (file/page or URL)")
+    return errs
+
+
+def _dispute_errors(obj: dict[str, Any], idx: int, qid: str, db: DB | None) -> list[str]:
+    errs = []
+    ruling = obj.get("ruling")
+    if ruling not in DISPUTE_RULINGS:
+        errs.append(f"Line {idx} ({qid}): 'ruling' must be one of {list(DISPUTE_RULINGS)}")
+    why = obj.get("why") or ""
+    if not isinstance(why, str) or len(why.split()) < 20:
+        errs.append(f"Line {idx} ({qid}): 'why' too short (<20 words)")
+    conf = obj.get("confidence")
+    if not isinstance(conf, (int, float)) or isinstance(conf, bool) or not 0 <= conf <= 1:
+        errs.append(f"Line {idx} ({qid}): 'confidence' must be a number in [0, 1]")
+    if ruling == "key_wrong":
+        p = _payload_of(db, qid)
+        labels = [str(o.get("label")) for o in p.get("options") or [] if isinstance(o, dict) and o.get("label")]
+        if "key" not in obj:
+            errs.append(f"Line {idx} ({qid}): ruling key_wrong needs the correct 'key'")
+        elif e := check_key(obj["key"], p.get("qtype"), labels):
+            errs.append(f"Line {idx} ({qid}): {e}")
+    if ruling == "question_defective" and not str(obj.get("fix") or "").strip():
+        errs.append(f"Line {idx} ({qid}): ruling question_defective needs 'fix' (what to correct)")
+    if ruling in ("key_correct", "key_wrong") and any(k in obj for k in ("explanation", "hints", "key_equations")):
+        errs += _explain_errors(obj, idx, qid)
+    return errs
+
+
+def _dispute_status(obj: dict[str, Any]) -> str:
+    need = DISPUTE_AGREE_CONFIDENCE.get(obj.get("ruling"))
+    return "agree" if need is not None and obj.get("confidence", 0) >= need else "flagged"
+
+
+def _open_dispute(c: Any, qid: str, obj: dict[str, Any], now: float) -> bool:
+    """A flagged explain result opens a dispute case seeded with the flag reason (not for re-flagged disputes)."""
+    row = c.execute("SELECT exam, payload FROM pyq_queue WHERE id = ?", (qid,)).fetchone()
+    try:
+        p = json.loads(row["payload"]) if row else {}
+    except Exception:
+        p = {}
+    if not isinstance(p, dict):
+        p = {}
+    p = {k: v for k, v in p.items() if k not in ("previous_attempt", "requeue_note")}
+    p.update(id=DISPUTE_PREFIX + qid, task="dispute",
+             headstart={k: obj[k] for k in ("verdict", "key_note", "problem", "key", "key_source") if k in obj})
+    cur = c.execute(
+        "INSERT OR IGNORE INTO pyq_queue (id, exam, payload, status, updated_at, priority) VALUES (?,?,?,'pending',?,?)",
+        (DISPUTE_PREFIX + qid, row["exam"] if row else "", json.dumps(p, ensure_ascii=False), now, FRONT_PRIORITY // 2),
+    )
+    return cur.rowcount > 0
+
+
+def open_disputes_for_flagged(db: DB) -> dict[str, Any]:
+    """Backfill: every flagged explain row with a result gets its dispute case (idempotent)."""
+    now = time.time()
+    opened = 0
+    with db.conn() as c:
+        rows = c.execute(f"SELECT id, result FROM pyq_queue WHERE status = 'flagged' AND id NOT LIKE '{KEY_PREFIX}%' "
+                         f"AND id NOT LIKE '{DISPUTE_PREFIX}%' AND result IS NOT NULL").fetchall()
+        for r in rows:
+            try:
+                obj = json.loads(r["result"])
+            except Exception:
+                continue
+            if isinstance(obj, dict) and _open_dispute(c, r["id"], obj, now):
+                opened += 1
+    return {"opened": opened, "flagged_seen": len(rows), "queue": _status(db)}
+
+
+def _requeue(db: DB, args: dict[str, Any]) -> dict[str, Any]:
+    ids = [str(x).strip() for x in (args.get("ids") or []) if str(x).strip()][:200]
+    if not ids:
+        raise ValueError("ids required")
+    front = args.get("front", True) is not False
+    note = str(args.get("note") or "").strip()[:1000]
+    now = time.time()
+    done, missing = [], []
+    with db.conn() as c:
+        top = c.execute("SELECT COALESCE(MAX(priority), 0) AS m FROM pyq_queue").fetchone()["m"]
+        prio = max(top + 1, FRONT_PRIORITY) if front else 0
+        for qid in ids:
+            row = c.execute("SELECT payload FROM pyq_queue WHERE id = ?", (qid,)).fetchone()
+            if row is None:
+                missing.append(qid)
+                continue
+            try:
+                p = json.loads(row["payload"])
+            except Exception:
+                p = {}
+            if isinstance(p, dict) and note:
+                p["requeue_note"] = note
+            c.execute("UPDATE pyq_queue SET status = 'pending', claimed_at = NULL, priority = ?, payload = ?, "
+                      "updated_at = ? WHERE id = ?", (prio, json.dumps(p, ensure_ascii=False), now, qid))
+            done.append(qid)
+    return {"requeued": done, "missing": missing, "front": front, "queue": _status(db)}
+
+
 def _status(db: DB) -> dict[str, Any]:
     rows = db.conn().execute(
         "SELECT status, COUNT(*) AS n FROM pyq_queue GROUP BY status"
@@ -150,6 +321,10 @@ def _status(db: DB) -> dict[str, Any]:
         f"SELECT status, COUNT(*) AS n FROM pyq_queue WHERE id LIKE '{KEY_PREFIX}%' GROUP BY status"
     ).fetchall()
     counts["key_tasks"] = {r["status"]: r["n"] for r in keys}
+    disp = db.conn().execute(
+        f"SELECT status, COUNT(*) AS n FROM pyq_queue WHERE id LIKE '{DISPUTE_PREFIX}%' GROUP BY status"
+    ).fetchall()
+    counts["dispute_cases"] = {r["status"]: r["n"] for r in disp}
     return counts
 
 
@@ -179,7 +354,7 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
 
     with db.conn() as c:
         rows = c.execute(
-            f"SELECT id, payload FROM pyq_queue WHERE {where} ORDER BY {EXAM_PRIORITY}, id LIMIT ?",
+            f"SELECT id, payload, result FROM pyq_queue WHERE {where} ORDER BY priority DESC, {EXAM_PRIORITY}, id LIMIT ?",
             (*params, count),
         ).fetchall()
         ids = [r["id"] for r in rows]
@@ -191,16 +366,13 @@ def _claim_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
                 (now, now, *ids),
             )
 
-    questions = []
-    for r in rows:
-        try:
-            q = json.loads(r["payload"])
-        except Exception:
-            q = {"id": r["id"], "raw": r["payload"]}
-        questions.append(_tag(q, r["id"]))
+    questions = [_tag(_review_question(r["payload"], r["result"]), r["id"]) for r in rows]
     out: dict[str, Any] = {"claimed": len(questions), "questions": questions}
-    if any(kind_of(r["id"]) == "key" for r in rows):
+    kinds = {kind_of(r["id"]) for r in rows}
+    if "key" in kinds:
         out["key_task"] = KEY_TASK_NOTE
+    if "dispute" in kinds:
+        out["dispute_task"] = DISPUTE_TASK_NOTE
     return out
 
 
@@ -211,11 +383,23 @@ KEY_TASK_NOTE = ("Questions with task 'key' have no answer key yet: solve them a
                  "separately once the key is merged.")
 
 
+DISPUTE_TASK_NOTE = ("Questions with task 'dispute' were flagged by an earlier solver; 'headstart' says why "
+                     "(verdict, key_note, problem). Start from that reason instead of a blind re-solve: check the "
+                     "claim (re-derive, look at the figure view_url, the source PDF on outdev, official answer keys "
+                     "online) and return one line each {\"id\", \"ruling\", \"why\", \"confidence\", \"key\"?, "
+                     "\"fix\"?, \"explanation\"?, \"hints\"?, \"key_equations\"?}. ruling = key_correct (the stored "
+                     "key stands; add the full explanation/hints/key_equations so it can be published), key_wrong "
+                     "(give the correct 'key' + full explanation; needs confidence >= 0.9), question_defective "
+                     "(text/options/figure are broken: say what to fix in 'fix') or unresolvable. why = 20+ words.")
+
+
 def _kind_where(kind: str) -> str:
     if kind == "key":
         return f" AND id LIKE '{KEY_PREFIX}%'"
+    if kind == "dispute":
+        return f" AND id LIKE '{DISPUTE_PREFIX}%'"
     if kind == "explain":
-        return f" AND id NOT LIKE '{KEY_PREFIX}%'"
+        return f" AND id NOT LIKE '{KEY_PREFIX}%' AND id NOT LIKE '{DISPUTE_PREFIX}%'"
     return ""
 
 
@@ -226,7 +410,7 @@ def _tag(q: Any, qid: str) -> Any:
 
 
 PREVIOUS_KEYS = ("verdict", "key_note", "problem", "hints", "explanation", "key_equations", "at", "served",
-                 "key", "why", "confidence")
+                 "key", "why", "confidence", "ruling", "fix", "key_source", "key_evidence")
 
 
 def _review_question(payload: str, result: str | None) -> dict[str, Any]:
@@ -261,7 +445,7 @@ def _claim_flagged(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     where += _kind_where((args.get("kind") or "").strip().lower())
     with db.conn() as c:
         rows = c.execute(
-            f"SELECT id, payload, result FROM pyq_queue WHERE {where} ORDER BY {EXAM_PRIORITY}, id LIMIT ?",
+            f"SELECT id, payload, result FROM pyq_queue WHERE {where} ORDER BY priority DESC, {EXAM_PRIORITY}, id LIMIT ?",
             (*params, count),
         ).fetchall()
         ids = [r["id"] for r in rows]
@@ -302,6 +486,11 @@ def _validate_items(jsonl: str, db: DB | None = None) -> tuple[list[dict[str, An
             errors += _key_errors(obj, idx, qid.strip(), db)
             items.append(obj)
             continue
+        if kind_of(qid.strip()) == "dispute":
+            errors += _dispute_errors(obj, idx, qid.strip(), db)
+            items.append(obj)
+            continue
+        errors += _explain_key_errors(obj, idx, qid.strip(), db)
 
         for req in ("verdict", "hints", "explanation", "key_equations", "key_note"):
             if req not in obj:
@@ -311,26 +500,7 @@ def _validate_items(jsonl: str, db: DB | None = None) -> tuple[list[dict[str, An
         if verdict not in ("agree", "disagree", "unsure"):
             errors.append(f"Line {idx} ({qid}): invalid verdict '{verdict}'")
 
-        hints = obj.get("hints")
-        if not isinstance(hints, list) or not (2 <= len(hints) <= 3) or not all(isinstance(h, str) and h.strip() for h in hints):
-            errors.append(f"Line {idx} ({qid}): 'hints' must be 2 or 3 non-empty strings")
-
-        expl = obj.get("explanation") or ""
-        if not isinstance(expl, str) or len(expl.split()) < 40:
-            errors.append(f"Line {idx} ({qid}): 'explanation' too short (<40 words)")
-        elif _OPTION_LEAK_RE.search(expl):
-            errors.append(f"Line {idx} ({qid}): 'explanation' leaks option label (e.g. 'option (b)')")
-
-        keqs = obj.get("key_equations")
-        if not isinstance(keqs, list) or len(keqs) > 3:
-            errors.append(f"Line {idx} ({qid}): 'key_equations' must be a list of 0-3 objects")
-        else:
-            for eq in keqs:
-                if not isinstance(eq, dict) or not all(k in eq for k in ("latex", "name", "when")):
-                    errors.append(f"Line {idx} ({qid}): each key_equation needs 'latex', 'name', 'when'")
-                    break
-                if "$" in str(eq.get("latex", "")):
-                    errors.append(f"Line {idx} ({qid}): key_equation 'latex' must not contain $ delimiters")
+        errors += _explain_errors(obj, idx, qid)
 
         items.append(obj)
 
@@ -346,14 +516,24 @@ def _submit_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
     now = time.time()
     agree_n = 0
     flagged_n = 0
+    disputes = 0
     with db.conn() as c:
         for obj in items:
             qid = obj["id"].strip()
-            if kind_of(qid) == "key":
+            kind = kind_of(qid)
+            if kind == "key":
                 obj = {**obj, "kind": "key"}
                 status = "agree" if obj["confidence"] >= KEY_AGREE_CONFIDENCE else "flagged"
+            elif kind == "dispute":
+                obj = {**obj, "kind": "dispute"}
+                status = _dispute_status(obj)
             else:
                 status = "agree" if obj.get("verdict") == "agree" else "flagged"
+                if status == "flagged" and _open_dispute(c, qid, obj, now):
+                    disputes += 1
+                elif status == "agree":  # solved after all: an open dispute case for it is moot
+                    c.execute("UPDATE pyq_queue SET status = 'void', updated_at = ? WHERE id = ? "
+                              "AND status IN ('pending','claimed')", (now, DISPUTE_PREFIX + qid))
             if status == "agree":
                 agree_n += 1
             else:
@@ -369,7 +549,8 @@ def _submit_batch(db: DB, args: dict[str, Any]) -> dict[str, Any]:
                     (qid, "", "{}", status, res_json, now),
                 )
     st = _status(db)
-    return {"ok": True, "submitted": len(items), "agree": agree_n, "flagged": flagged_n, "queue": st}
+    return {"ok": True, "submitted": len(items), "agree": agree_n, "flagged": flagged_n,
+            "disputes_opened": disputes, "queue": st}
 
 
 def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str, bool]:
@@ -386,6 +567,8 @@ def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str,
             out = {"valid": len(errors) == 0, "checked": len(items), "errors": errors}
         elif name == "pyq_submit_batch":
             out = _submit_batch(db, args)
+        elif name == "pyq_requeue":
+            out = _requeue(db, args)
         else:
             return json.dumps({"error": f"unknown tool: {name}"}), True
         return json.dumps(out, ensure_ascii=False), False

@@ -123,3 +123,63 @@ assert out["claimed"] == 1 and out["questions"][0]["previous_attempt"]["key"] ==
 
 # export/ack helpers keep working for agree/flagged
 print("pyq_queue: all checks passed")
+
+
+# --- dispute cases, keyless keys, requeue to the front (2026-12-18) -------------------------------------------
+d = make_db()
+EXPL = ("The circuit integrates when the period is much shorter than RC, so the output is the time integral of "
+        "the input scaled by one over RC. A sine wave integrates to a negative cosine, which is shifted by ninety "
+        "degrees and strongly attenuated compared with the input amplitude.")
+GOOD = {"hints": ["Compare T with RC.", "What does an integrator do to a sine?"], "explanation": EXPL,
+        "key_equations": [{"latex": "V_o = \frac{1}{RC}\int V_i\,dt", "name": "integrator", "when": "T << RC"}]}
+mcq = {"qtype": "MCQ", "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}, {"label": "D"}]}
+add(d, "tifr_x_q1", "TIFR_GS", "claimed", payload={"id": "tifr_x_q1", "exam": "TIFR_GS", **mcq, "answer": {"labels": ["C"]}})
+add(d, "tifr_x_q2", "TIFR_GS", "claimed", payload={"id": "tifr_x_q2", "exam": "TIFR_GS", **mcq, "answer": {}})
+add(d, "gate_x_q3", "GATE_PH", "pending")
+
+# a flagged explain result opens a dispute case with the flag reason as headstart, near the front
+line = {"id": "tifr_x_q1", "verdict": "disagree", "key_note": "key holds only for T >> RC", **GOOD}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(line)})[0])
+assert out["ok"] and out["flagged"] == 1 and out["disputes_opened"] == 1, out
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 1})[0])
+q = out["questions"][0]
+assert q["id"] == "dispute:tifr_x_q1" and q["task"] == "dispute" and "dispute_task" in out, out
+assert q["headstart"]["key_note"] == "key holds only for T >> RC", q
+
+# dispute rulings: key_wrong needs a key and 0.9; question_defective needs a fix
+bad = {"id": "dispute:tifr_x_q1", "ruling": "key_wrong", "why": "w " * 25, "confidence": 0.95}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_validate_batch", {"jsonl": json.dumps(bad)})[0])
+assert not out["valid"] and any("needs the correct 'key'" in e for e in out["errors"]), out
+ok = {**bad, "key": "B", **GOOD}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps(ok)})[0])
+assert out["ok"] and out["agree"] == 1, out
+low = {**ok, "confidence": 0.85}
+assert pyq_mcp._dispute_status(low) == "flagged" and pyq_mcp._dispute_status({**ok, "ruling": "key_correct", "confidence": 0.85}) == "agree"
+out = json.loads(pyq_mcp.call_tool(d, "pyq_validate_batch", {"jsonl": json.dumps(
+    {"id": "dispute:tifr_x_q1", "ruling": "question_defective", "why": "w " * 25, "confidence": 0.7})})[0])
+assert not out["valid"] and any("'fix'" in e for e in out["errors"]), out
+
+# keyless explain: a key needs key_source, and official sources need evidence
+kl = {"id": "tifr_x_q2", "verdict": "agree", "key_note": "", "key": "B", **GOOD}
+out = json.loads(pyq_mcp.call_tool(d, "pyq_validate_batch", {"jsonl": json.dumps(kl)})[0])
+assert not out["valid"] and any("key_source" in e for e in out["errors"]), out
+out = json.loads(pyq_mcp.call_tool(d, "pyq_validate_batch", {"jsonl": json.dumps({**kl, "key_source": "official_pdf"})})[0])
+assert not out["valid"] and any("key_evidence" in e for e in out["errors"]), out
+out = json.loads(pyq_mcp.call_tool(d, "pyq_validate_batch", {"jsonl": json.dumps({**kl, "key": "E", "key_source": "ai"})})[0])
+assert not out["valid"], out
+out = json.loads(pyq_mcp.call_tool(d, "pyq_submit_batch", {"jsonl": json.dumps({**kl, "key_source": "ai"})})[0])
+assert out["ok"] and out["agree"] == 1, out
+
+# requeue to the front: the merged row comes back pending, ahead of older pending work, with its note + attempt
+out = json.loads(pyq_mcp.call_tool(d, "pyq_requeue", {"ids": ["tifr_x_q2", "nope"], "note": "recropped f1"})[0])
+assert out["requeued"] == ["tifr_x_q2"] and out["missing"] == ["nope"], out
+out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 1})[0])
+q = out["questions"][0]
+assert q["id"] == "tifr_x_q2" and q["requeue_note"] == "recropped f1" and q["previous_attempt"]["verdict"] == "agree", q
+
+# backfill opens disputes for old flagged rows exactly once
+add(d, "csir_x_q4", "CSIR_NET_PS", "flagged", {"verdict": "unsure", "key_note": "figure missing"})
+assert pyq_mcp.open_disputes_for_flagged(d)["opened"] >= 1
+assert pyq_mcp.open_disputes_for_flagged(d)["opened"] == 0
+assert pyq_mcp._status(d)["dispute_cases"].get("pending", 0) >= 1
+print("dispute / keyless / requeue OK")

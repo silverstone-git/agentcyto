@@ -602,6 +602,19 @@ async def pyq_claim_flagged_http(request: Request):
     return Response(text, status_code=400 if is_err else 200, media_type="application/json")
 
 
+@app.post("/api/tools/pyq/requeue")
+async def pyq_requeue_http(request: Request):
+    """Put rows back to pending, at the front by default (Pariksha OS MCP pyq_requeue)."""
+    text, is_err = pyq_mcp.call_tool(db, "pyq_requeue", await request.json())
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
+
+
+@app.post("/api/tools/pyq/open-disputes")
+async def pyq_open_disputes_http():
+    """Backfill dispute cases for flagged explain rows (idempotent)."""
+    return JSONResponse({"ok": True, **pyq_mcp.open_disputes_for_flagged(db)})
+
+
 @app.post("/api/tools/pyq/validate")
 async def pyq_validate_http(request: Request):
     text, is_err = pyq_mcp.call_tool(db, "pyq_validate_batch", await request.json())
