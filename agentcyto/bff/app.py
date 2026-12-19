@@ -609,6 +609,13 @@ async def pyq_requeue_http(request: Request):
     return Response(text, status_code=400 if is_err else 200, media_type="application/json")
 
 
+@app.post("/api/tools/pyq/lease")
+async def pyq_lease_http(request: Request):
+    """Extend or release a claim (Pariksha OS MCP pyq_lease)."""
+    text, is_err = pyq_mcp.call_tool(db, "pyq_lease", await request.json())
+    return Response(text, status_code=400 if is_err else 200, media_type="application/json")
+
+
 @app.post("/api/tools/pyq/needs-human")
 async def pyq_needs_human_http(request: Request):
     """Rows held for a human fix (Pariksha OS MCP pyq_needs_human)."""

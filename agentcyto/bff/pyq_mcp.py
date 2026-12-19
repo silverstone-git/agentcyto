@@ -96,6 +96,17 @@ TOOL_DEFS.append({
                                                      "offset": {"type": "integer", "default": 0}}},
 })
 
+TOOL_DEFS.append({
+    "name": "pyq_lease",
+    "description": "Extend or release your claim on queue rows. extend = a fresh 30-minute lease (long figure "
+                   "batches); release = hand them back untouched (claimed -> pending, recheck -> flagged), keeping "
+                   "their place, e.g. when you cannot solve them now. Only rows still out on a claim are changed.",
+    "inputSchema": {"type": "object", "properties": {
+        "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+        "action": {"type": "string", "enum": ["extend", "release"], "default": "extend"}},
+        "required": ["ids"]},
+})
+
 TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 
 # Key tasks (mcp-content-os.md section 6): questions with no answer key are queued as `key:<question id>` (the
@@ -347,6 +358,34 @@ def _requeue(db: DB, args: dict[str, Any]) -> dict[str, Any]:
                       "attempts = 0, updated_at = ? WHERE id = ?", (prio, json.dumps(p, ensure_ascii=False), now, qid))
             done.append(qid)
     return {"requeued": done, "missing": missing, "front": front, "queue": _status(db)}
+
+
+def _lease(db: DB, args: dict[str, Any]) -> dict[str, Any]:
+    ids = [str(x).strip() for x in (args.get("ids") or []) if str(x).strip()][:50]
+    if not ids:
+        raise ValueError("ids required")
+    action = str(args.get("action") or "extend").lower()
+    if action not in ("extend", "release"):
+        raise ValueError("action must be extend or release")
+    now = time.time()
+    changed, skipped = [], []
+    with db.conn() as c:
+        for qid in ids:
+            row = c.execute("SELECT status FROM pyq_queue WHERE id = ?", (qid,)).fetchone()
+            if row is None or row["status"] not in ("claimed", "recheck"):
+                skipped.append(qid)
+                continue
+            if action == "extend":
+                c.execute("UPDATE pyq_queue SET claimed_at = ?, updated_at = ? WHERE id = ?", (now, now, qid))
+            else:
+                back = "pending" if row["status"] == "claimed" else "flagged"
+                c.execute("UPDATE pyq_queue SET status = ?, claimed_at = NULL, updated_at = ? WHERE id = ?",
+                          (back, now, qid))
+            changed.append(qid)
+    out: dict[str, Any] = {"action": action, "changed": changed, "skipped_not_claimed": skipped}
+    if action == "extend":
+        out["lease_until"] = now + LEASE_SECONDS
+    return out
 
 
 def _status(db: DB) -> dict[str, Any]:
@@ -641,6 +680,8 @@ def call_tool(db: DB, name: str, arguments: dict[str, Any] | None) -> tuple[str,
             out = _needs_human(db, args)
         elif name == "pyq_requeue":
             out = _requeue(db, args)
+        elif name == "pyq_lease":
+            out = _lease(db, args)
         else:
             return json.dumps({"error": f"unknown tool: {name}"}), True
         return json.dumps(out, ensure_ascii=False), False

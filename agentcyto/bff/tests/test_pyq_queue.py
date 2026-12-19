@@ -225,3 +225,16 @@ assert {q["id"] for q in out["questions"]} == {"f_plain", "f_nofield"}, out
 out = json.loads(pyq_mcp.call_tool(d, "pyq_claim_batch", {"count": 10, "figures": "only"})[0])
 assert {q["id"] for q in out["questions"]} == {"f_fig", "f_placeholder"}, out
 print("figures filter OK")
+
+# lease: extend refreshes claimed_at; release hands rows back (claimed -> pending, recheck -> flagged)
+add(d, "lease_a", "TIFR", "claimed", claimed_at=time.time() - 1700)
+add(d, "lease_b", "TIFR", "recheck", claimed_at=time.time() - 100)
+add(d, "lease_c", "TIFR", "pending")
+out = json.loads(pyq_mcp.call_tool(d, "pyq_lease", {"ids": ["lease_a", "lease_c"]})[0])
+assert out["changed"] == ["lease_a"] and out["skipped_not_claimed"] == ["lease_c"], out
+assert d.conn().execute("SELECT claimed_at FROM pyq_queue WHERE id='lease_a'").fetchone()[0] > time.time() - 60
+out = json.loads(pyq_mcp.call_tool(d, "pyq_lease", {"ids": ["lease_a", "lease_b"], "action": "release"})[0])
+st = {r[0]: r[1] for r in d.conn().execute("SELECT id, status FROM pyq_queue WHERE id IN ('lease_a','lease_b')")}
+assert st == {"lease_a": "pending", "lease_b": "flagged"}, st
+assert pyq_mcp.call_tool(d, "pyq_lease", {"ids": ["lease_a"], "action": "nope"})[1]
+print("lease OK")
