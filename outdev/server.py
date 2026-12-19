@@ -527,7 +527,7 @@ install_python_package (once) -> run_tests -> git commit/push -> gh_pr.
 Past-paper repair loop (PYQ queue): source PDFs are in /data/pyqs/<exam>/, official key PDFs in /data/pyq_keys_pdf/,
 old crops in /data/pyq_work/figures/. pdf_page_image shows a page or crop (save_as to keep the PNG), view_image shows a
 file, and pariksha calls the admin tools: pariksha(tool='pyq_figure_replace', args={{qid, index, alt_text}},
-file_args={{content_base64: 'scratch/x.png'}}) then pariksha(tool='pyq_requeue', args={{ids: [...], front: true, note}}).
+file_args={{content_base64: 'scratch/x.png'}}) (bytes go server to server, never inline them yourself) then pariksha(tool='pyq_requeue', args={{ids: [...], front: true, note}}).
 Tools: {", ".join(TOOLS)}"""
 
 
@@ -1005,7 +1005,18 @@ async def _media_tool(name: str, a: dict, cwd: Path):
         fp = _jail(str(path), cwd)
         if not fp.is_file() or fp.stat().st_size > 7_000_000:
             raise ToolError(f"file_args.{arg}: not a file or over 7 MB")
-        args[arg] = base64.b64encode(fp.read_bytes()).decode()
+        data = base64.b64encode(fp.read_bytes()).decode()
+        # "body.content_base64" (dotted) nests; a plain name goes inside args["body"] when the call has one,
+        # since Pariksha route tools take their JSON body there.
+        parts = str(arg).split(".")
+        if len(parts) == 1 and isinstance(args.get("body"), dict):
+            parts = ["body", parts[0]]
+        node = args
+        for k in parts[:-1]:
+            child = dict(node[k]) if isinstance(node.get(k), dict) else {}
+            node[k] = child
+            node = child
+        node[parts[-1]] = data
     tok = await _pariksha_token()
     async with httpx.AsyncClient(timeout=180) as c:
         r = await c.post(PARIKSHA_BASE, headers={"Authorization": f"Bearer {tok}"},
