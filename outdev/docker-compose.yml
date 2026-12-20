@@ -8,6 +8,8 @@ services:
     env_file: /home/ubuntu/cyto/outstagram-workspace/.devmcp/secrets/outdev.env
     environment:
       OUTDEV_WORKSPACE: /home/ubuntu/cyto/outstagram-workspace
+      OUTDEV_TESTDB_HOST: testdb
+    networks: [default, testnet]
     volumes:
       - /home/ubuntu/cyto/outstagram-workspace:/home/ubuntu/cyto/outstagram-workspace
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/gcloud/gcp-sa.json:/secrets/gcp-sa.json:ro
@@ -22,3 +24,19 @@ services:
     mem_limit: 2g
     pids_limit: 512
     restart: unless-stopped
+
+  # Disposable Postgres for run_tests: data in RAM, no ports, no internet, throwaway login (same as CI's).
+  testdb:
+    image: postgres:17-alpine
+    container_name: outdev-testdb
+    environment: {POSTGRES_USER: ci, POSTGRES_PASSWORD: ci}
+    command: [postgres, -c, fsync=off, -c, full_page_writes=off, -c, synchronous_commit=off, -c, shared_buffers=32MB,
+              -c, max_wal_size=64MB, -c, min_wal_size=32MB]
+    tmpfs: ["/var/lib/postgresql/data:size=384m"]
+    networks: [testnet]
+    mem_limit: 512m
+    restart: unless-stopped
+
+networks:
+  testnet:
+    internal: true

@@ -2,10 +2,10 @@
 
 `https://t.aryan.cfd/outdev/mcp` → nginx → `127.0.0.1:8895` → container `outdev-mcp` (this folder). An external AI
 gets a jailed dev box over `~/cyto/outstagram-workspace` (outstagram-server, outstagram-mobile, outstagram-web,
-pariksha): files, git, Python/JS, Postgres (prod + staging), Cloud Run deploys, logs. 40 tools; call `guide` first.
+pariksha): files, git, Python/JS, Postgres (prod + staging), Cloud Run deploys, logs. 45 tools; call `guide` first.
 
 ## Connect
-MCP URL `https://outdev.aryan.cfd/outdev/mcp` (own host for Gemini, nginx site `outdev.aryan.cfd`; `t.aryan.cfd/outdev/mcp` still works), OAuth client id/secret from the laptop's `env/env.outdevmcp.txt`
+MCP URL `https://outdev.aryan.cfd/outdev/mcp` (own host for Gemini, nginx site `outdev.aryan.cfd`; `t.aryan.cfd/outdev/mcp` still works), OAuth client id/secret from the workspace `env/env.outdevmcp.txt`
 (`OUTSTAGRAM_DEV_OAUTH_CLIENT_ID` / `OUTSGRAM_DEV_OAUTH_CLIENT_SECRET`). Grants: authorization_code + PKCE S256
 (redirect hosts: claude.ai, claude.com, anthropic.com, gemini/google, oauth-redirect.googleusercontent.com, chatgpt/openai, localhost), refresh_token,
 client_credentials. The client id contains `:`; Basic auth accepts it raw or form-encoded.
@@ -22,6 +22,29 @@ client_credentials. The client id contains `:`; Basic auth accepts it raw or for
 
 Nothing is written to `~/.gitconfig`, `~/.ssh` or `~/.config/gcloud`. Each repo has repo-local `core.sshCommand`,
 `include.path`, `core.sharedRepository=group` and an ssh `origin`.
+
+## Working directory, paths, errors (2026-12-20, from client feedback)
+- Every tool that works on files or a repo takes `cwd` (e.g. `/outstagram-server`). `cd` is kept per `Mcp-Session-Id`, and some clients
+  spread one conversation over several sessions, so it looked as if `cd` was forgotten. Prefer `cwd`.
+- `/` is the workspace root in tool paths **and** in program arguments (`git -C /outstagram-mobile`); real paths work too.
+- A failed call returns `error: ...` plus a JSON line: `error_code`, `cwd_used`, `venv`, `hint`.
+- Calls run in worker threads, so a slow pip or git call doesn't block the others.
+- Progress between conversations: the Pariksha `agent_session_*` / `agent_asset_*` tools through `pariksha(...)`.
+
+## Tests
+- `install_python_package` makes one venv per repo in `.home/venvs/<repo>`, not `<repo>/.venv`: the host's python has another
+  path, so the two can't share one.
+  For outstagram-server: `requirements='requirements.txt', packages=['pymupdf>=1.24']` (CI installs pymupdf separately).
+- `run_tests(kind='unit' | 'integration' | 'ci')` reads the modules from `.github/workflows/test.yml`, so it follows CI.
+  `unit` = steps CI names "Unit test"; the rest is `integration`; `args` filters by name.
+- `outstagram.*` imports work through the link `.home/pkg/outstagram` -> `outstagram-server`.
+- Each run gets a new empty database on `outdev-testdb` (Postgres 17, CI uses 16; data in RAM, internal network, no
+  ports). Databases of finished runs are dropped when the next one starts.
+
+## GitHub API (`ci_status`, `ci_logs`, `gh_pr` with a title)
+Off until `OUTDEV_GITHUB_TOKEN` is in `secrets/outdev.env`. Use a **fine-grained** token limited to the four repos with
+Actions: read, Pull requests: read and write (plus the default Metadata: read), and an expiry date. `gh_pr` only opens
+drafts from a feature branch into main. Recreate the container after adding it (`docker compose up -d`).
 
 ## Isolation
 - The server runs as root in the container only to hold secrets. Everything that runs chosen programs (git, python,

@@ -65,7 +65,11 @@ _jobs: dict[str, dict] = {}
 
 
 class ToolError(Exception):
-    pass
+    """A refused or failed call. code + hint go to the client next to the message, so it can recover in one step."""
+
+    def __init__(self, msg: str, code: str = "tool_error", hint: str = ""):
+        super().__init__(msg)
+        self.code, self.hint = code, hint
 
 
 # ------------------------------------------------------------------ OAuth ----------------------------------
@@ -218,7 +222,7 @@ def _jail(p: str | None, cwd: Path) -> Path:
         cand = WORKSPACE / raw.lstrip("~/")
     real = Path(os.path.realpath(cand))
     if real != WORKSPACE and WORKSPACE not in real.parents:
-        raise ToolError(f"path is outside the workspace: {raw}")
+        raise ToolError(f"path is outside the workspace: {raw}", "outside_workspace")
     if real == DEVMCP or DEVMCP in real.parents:
         raise ToolError(".devmcp holds the scoped credentials and is not readable through tools")
     return real
@@ -252,9 +256,17 @@ def _repo_root(p: Path) -> Optional[Path]:
     return None
 
 
+def _tool_venv(repo: Path) -> Path:
+    """This server's venv for a repo. Not <repo>/.venv: that one belongs to the host, whose python has another path."""
+    return WORKSPACE / ".home" / "venvs" / repo.name
+
+
 def _venv_for(p: Path) -> Optional[Path]:
     r = _repo_root(p)
-    return (r / ".venv") if r and (r / ".venv" / "bin" / "python").exists() else None
+    for v in (_tool_venv(r), r / ".venv") if r else ():
+        if (v / "bin" / "python").exists():
+            return v
+    return None
 
 
 RUNNER_SSH = Path("/run/outdev-ssh")
@@ -286,12 +298,8 @@ async def _startup():
     setup_runner()
 
 
-def _demote():
-    os.umask(0o002)
-    os.setgroups([])
-    os.setgid(RUN_GID)
-    os.setuid(RUN_UID)
-    os.setsid()
+# Popen arguments that drop to the runner. Not preexec_fn: it can deadlock when calls run in threads.
+_DEMOTE = {"user": RUN_UID, "group": RUN_GID, "extra_groups": [], "umask": 0o002, "start_new_session": True}
 
 
 def _cap(s: str, n: int = MAX_OUT) -> str:
@@ -302,14 +310,13 @@ def _run(argv: list[str], cwd: Path, timeout: float = 120, stdin: str = "", env_
          as_runner: bool = True) -> dict:
     try:
         p = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=timeout,
-                           env=_run_env(cwd, env_extra) if as_runner else None,
-                           preexec_fn=_demote if as_runner else None)
+                           env=_run_env(cwd, env_extra) if as_runner else None, **(_DEMOTE if as_runner else {}))
         return {"exit": p.returncode, "stdout": _cap(p.stdout), "stderr": _cap(p.stderr, 20_000)}
     except subprocess.TimeoutExpired as e:
         return {"exit": None, "timeout_s": timeout, "stdout": _cap(e.stdout or "" if isinstance(e.stdout, str) else ""),
                 "stderr": "timed out"}
     except FileNotFoundError:
-        raise ToolError(f"not installed: {argv[0]}")
+        raise ToolError(f"not installed: {argv[0]}", "not_installed")
 
 
 def _fmt(r: dict) -> str:
@@ -327,14 +334,15 @@ def _chown(p: Path):
         pass
 
 
-def _start_job(kind: str, argv: list[str], cwd: Path, as_runner: bool, env: Optional[dict] = None) -> str:
+def _start_job(kind: str, argv: list[str], cwd: Path, as_runner: bool, env: Optional[dict] = None,
+               venv_of: Optional[Path] = None) -> str:
     jid = uuid.uuid4().hex[:10]
     logp = Path("/tmp/outdev-jobs") / f"{jid}.log"
     logp.parent.mkdir(exist_ok=True)
     fh = open(logp, "w")
     proc = subprocess.Popen(argv, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, text=True,
-                            env=_run_env(cwd, env) if as_runner else {**os.environ, **(env or {})},
-                            preexec_fn=_demote if as_runner else os.setsid)
+                            env=_run_env(venv_of or cwd, env) if as_runner else {**os.environ, **(env or {})},
+                            **(_DEMOTE if as_runner else {"start_new_session": True}))
     _jobs[jid] = {"id": jid, "kind": kind, "argv": argv, "cwd": _rel(cwd), "pid": proc.pid, "proc": proc,
                   "log": str(logp), "started": datetime.now(timezone.utc).isoformat()}
     return jid
@@ -424,8 +432,13 @@ TOOLS: dict[str, dict] = {
               "['push','-u','origin','HEAD']. Commits use the owner's identity; pushes use per-repo deploy keys. "
               "Force-push, reset --hard, clean -f, branch -D need confirm=true.",
               {"args": _ARGV, "confirm": {"type": "boolean"}}, ["args"]),
-    "gh_pr": _s("GitHub pull requests through the API is not wired here; open PRs from the laptop or via a link. "
-                "This tool returns the compare URL for the current branch.", {}),
+    "gh_pr": _s("Pull request for the current (pushed) branch into main. With a title: opens a DRAFT PR. Without: returns "
+                "the compare URL.", {"title": {"type": "string"}, "body": {"type": "string"}}),
+    "ci_status": _s("GitHub Actions runs of a repo (default: the current branch): run_id, status, conclusion.",
+                    {"branch": {"type": "string"}, "limit": {"type": "integer"}}),
+    "ci_logs": _s("Failed steps and the log tail of a GitHub Actions run (run_id from ci_status). all=true also shows "
+                  "passing jobs.", {"run_id": {"type": "integer"}, "lines": {"type": "integer"},
+                                    "all": {"type": "boolean"}}, ["run_id"]),
     "awk": _s("Run awk (no shell). files are paths; or give stdin.",
               {"program": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}},
                "stdin": {"type": "string"}}, ["program"]),
@@ -439,15 +452,17 @@ TOOLS: dict[str, dict] = {
     "run_python_file": _s("Run a Python file (the repo's .venv if it has one). Long runs: background=true, then "
                           "job_status.", {"path": _P, "args": _ARGV, "stdin": {"type": "string"},
                                           "timeout_s": {"type": "number"}, "background": {"type": "boolean"}}, ["path"]),
-    "install_python_package": _s("pip install into the current repo's .venv (created on first use). packages=['x==1'] "
+    "install_python_package": _s("pip install into the repo's own venv here (created on first use; the repo is cwd's). packages=['x==1'] "
                                  "or requirements='requirements.txt'.",
                                  {"packages": _ARGV, "requirements": {"type": "string"}}),
     "install_js_package": _s("Install JS packages in the current folder: bun if it has bun.lock, else npm. Empty "
                              "packages = install from the lockfile.", {"packages": _ARGV, "dev": {"type": "boolean"}}),
-    "run_tests": _s("Run a repo's tests in the background: kind='pytest' (args = test paths), 'python-module' "
-                    "(args = ['outstagram.tests.test_x']), 'bun', 'npm'. Returns a job id.",
-                    {"kind": {"type": "string", "enum": ["pytest", "python-module", "bun", "npm"]}, "args": _ARGV},
-                    ["kind"]),
+    "run_tests": _s("Run a repo's tests in the background; returns a job id. outstagram-server: kind='unit', "
+                    "'integration' or 'ci' (both) runs the modules of .github/workflows/test.yml in CI order (args = name "
+                    "filters, e.g. ['podcast']); 'python-module' runs one (args = ['outstagram.tests.test_x']). Those "
+                    "get a fresh throwaway Postgres, never staging or prod. Others: 'pytest', 'bun', 'npm'.",
+                    {"kind": {"type": "string", "enum": ["unit", "integration", "ci", "python-module", "pytest", "bun",
+                                                         "npm"]}, "args": _ARGV}, ["kind"]),
     "job_status": _s("A background job: state, exit code and the log tail (lines, default 80).",
                      {"job_id": {"type": "string"}, "lines": {"type": "integer"}}, ["job_id"]),
     "list_jobs": _s("Background jobs started by this server."),
@@ -501,6 +516,14 @@ TOOLS: dict[str, dict] = {
                     "file_args": {"type": "object", "additionalProperties": {"type": "string"}}}, ["tool"]),
 }
 
+_CWD = {"type": "string", "description": "Directory to run in, e.g. '/outstagram-server'. Preferred over cd: it also works "
+                                        "when the client opens several sessions or calls tools in parallel."}
+for _n, _t in TOOLS.items():
+    _pr = _t["inputSchema"]["properties"]
+    if _n in ("pwd", "git", "gh_pr", "ci_status", "ci_logs", "pipe_commands", "install_python_package", "install_js_package",
+              "run_tests") or any(v is _P for v in _pr.values()) and _n != "cd" or "files" in _pr or "file_args" in _pr:
+        _t["inputSchema"]["properties"] = {**_pr, "cwd": _CWD}
+
 PIPE_ALLOWED = {"git", "grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "awk", "sed", "jq", "cat",
                 "ls", "find", "xargs", "diff", "python", "python3", "node", "bun", "npm", "npx", "tee", "date", "du",
                 "stat", "file", "echo", "printf", "basename", "dirname", "realpath", "comm", "paste", "column", "nl",
@@ -522,8 +545,15 @@ prod automatically (Cloud Build trigger). Staging is deployed by hand (redeploy_
 Never print secrets; env_keys shows names + fingerprints only. Back up before any write to prod data.
 Credentials are scoped to this folder (.devmcp, not readable through tools): per-repo deploy keys, a GCP service
 account, the DB DSNs. Programs you run get none of them.
-Typical loop: cd /outstagram-server -> git ['checkout','-b','fix/x'] -> grep/show_file_content -> edit_file ->
-install_python_package (once) -> run_tests -> git commit/push -> gh_pr.
+Paths: '/' is the workspace root in every tool and in program arguments; the real path ({WORKSPACE}/...) works too.
+Pass cwd='/outstagram-server' on each call instead of relying on cd: cd only lasts for one MCP session, and some clients
+open several.
+Typical loop (cwd on every call): git ['checkout','-b','fix/x'] -> grep/show_file_content -> edit_file ->
+install_python_package(requirements='requirements.txt', packages=['pymupdf>=1.24']) (once; CI adds pymupdf too) -> run_tests(kind='unit' | 'integration') -> job_status ->
+git commit/push -> gh_pr(title=...) (draft) -> ci_status / ci_logs.
+Keep your progress between conversations: pariksha(tool='agent_session_save', ...) stores summaries, logs and notes under a
+session id; agent_session_list / agent_session_get resume it; agent_asset_* keeps files. Start by listing sessions.
+Failed calls return error_code, cwd_used, venv and a hint.
 Past-paper repair loop (PYQ queue): source PDFs are in /data/pyqs/<exam>/, official key PDFs in /data/pyq_keys_pdf/,
 old crops in /data/pyq_work/figures/. pdf_page_image shows a page or crop (save_as to keep the PNG), view_image shows a
 file, and pariksha calls the admin tools: pariksha(tool='pyq_figure_replace', args={{qid, index, alt_text}},
@@ -536,31 +566,229 @@ def _confirm(name: str, a: dict):
         raise ToolError("destructive tool: call again with confirm=true")
 
 
-def _check_argv_paths(argv: list[str], cwd: Path):
+_PATTERN_FIRST = {"grep", "rg", "awk", "sed", "jq", "echo", "printf", "tr", "python", "python3", "node"}
+
+
+def _argv_paths(argv: list[str], cwd: Path) -> list[str]:
+    """argv with "/"-rooted workspace paths turned into real ones ("/outstagram-server/lib" -> ".../outstagram-server/lib").
+    Paths that leave the workspace are refused. Programs whose arguments can be patterns ("/foo/d") only get a path
+    rewritten when it exists."""
+    out = [argv[0]]
     for x in argv[1:]:
-        if x.startswith("/") or x.startswith("~") or ".." in Path(x).parts:
-            if x.startswith("-") and "=" not in x:
-                continue
-            val = x.split("=", 1)[1] if x.startswith("-") and "=" in x else x
-            if val.startswith(("/", "~")) or ".." in Path(val).parts:
-                if val.startswith("/") and Path(os.path.realpath(val)).is_relative_to(WORKSPACE) and \
-                        not Path(os.path.realpath(val)).is_relative_to(DEVMCP):
-                    continue
-                if not val.startswith(("/", "~")):
-                    _jail(val, cwd)
-                    continue
-                raise ToolError(f"argument points outside the workspace: {x}")
+        flag, val = x.split("=", 1) if x.startswith("-") and "=" in x else ("", x)
+        if val.startswith("-") or not (val.startswith(("/", "~")) or ".." in Path(val).parts):
+            out.append(x)
+            continue
+        real = _jail(val, cwd)  # raises when it escapes the workspace or enters .devmcp
+        if val.startswith(("/", "~")):
+            if not real.exists() and (argv[0] in _PATTERN_FIRST or not real.parent.exists()):
+                raise ToolError(f"no such path in the workspace: {x}", "path_not_found",
+                                "'/' is the workspace root; use a relative path, or an absolute one that exists")
+            x = f"{flag}={real}" if flag else str(real)
+        out.append(x)
+    return out
+
+
+# ------------------------------------------------------------------ tests ----------------------------------
+
+_CI_STEP = re.compile(r"python(?: -X utf8)? -m (outstagram\.tests\.\w+)")
+_SUITE = """import subprocess, sys, time
+bad = []
+for i, m in enumerate(sys.argv[1:], 1):
+    t = time.time()
+    print(f"=== [{i}/{len(sys.argv) - 1}] {m}", flush=True)
+    rc = subprocess.call([sys.executable, "-X", "utf8", "-m", m])
+    print(f"--- {'ok' if rc == 0 else f'FAILED exit={rc}'} {m} {time.time() - t:.1f}s", flush=True)
+    if rc: bad.append(m)
+print(f"SUITE {len(sys.argv) - 1 - len(bad)}/{len(sys.argv) - 1} passed" + (", failed: " + " ".join(bad) if bad else ""))
+sys.exit(1 if bad else 0)
+"""
+
+
+def _ci_modules(repo: Path, which: str) -> list[str]:
+    """Test modules of .github/workflows/test.yml in CI order. unit = the steps CI names "Unit test"."""
+    wf = repo / ".github" / "workflows" / "test.yml"
+    if not wf.is_file():
+        raise ToolError("no .github/workflows/test.yml in this repo", "no_ci_workflow")
+    out, name = [], ""
+    for ln in wf.read_text("utf-8").splitlines():
+        m = re.match(r"\s*- name:\s*(.*)", ln)
+        if m:
+            name = m.group(1).strip("\"' ")
+        unit = name.lower().startswith("unit test")
+        if which == "ci" or (which == "unit") == unit:
+            out += _CI_STEP.findall(ln)
+    return out
+
+
+def _pkg_parent() -> Path:
+    """A folder holding outstagram -> outstagram-server, because the tests import `outstagram.*` (CI does the same)."""
+    home = WORKSPACE / ".home"  # owned by the runner, so the runner makes the link, not root
+    r = _run(["sh", "-c", "mkdir -p pkg && { [ -L pkg/outstagram ] || ln -s ../../outstagram-server pkg/outstagram; }"], home, 10)
+    if r["exit"] != 0:
+        raise ToolError("could not prepare .home/pkg: " + r["stderr"])
+    return home / "pkg"
+
+
+def _test_db() -> dict:
+    """A fresh, empty database on the disposable Postgres (compose service testdb) and the env that points at it."""
+    import psycopg
+    host = os.environ.get("OUTDEV_TESTDB_HOST", "")
+    if not host:
+        raise ToolError("no disposable test database configured", "no_test_db")
+    name = "ci_" + uuid.uuid4().hex[:10]
+    try:
+        with psycopg.connect(host=host, user="ci", password="ci", dbname="postgres", connect_timeout=10,
+                             autocommit=True) as c:
+            busy = {j.get("db") for j in _jobs.values() if j["proc"].poll() is None}
+            for (old,) in c.execute("select datname from pg_database where datname like 'ci\\_%'").fetchall():
+                if old not in busy:
+                    c.execute(f'drop database if exists "{old}" with (force)')
+            c.execute(f'create database "{name}"')
+    except psycopg.Error as e:
+        raise ToolError(f"test database: {e}", "test_db_down")
+    return {"OUTSTAGRAM_USERNAME": "ci", "OUTSTAGRAM_PASSWORD": "ci", "OUTSTAGRAM_DBHOST": host,
+            "OUTSTAGRAM_DBNAME": name, "OUTSTAGRAM_DB_SSLMODE": "disable", "OUTSTAGRAM_SECRET_KEY": "ci-jwt-secret",
+            "OUTSIE_MOD_ML": "0"}
+
+
+def _run_tests(a: dict, cwd: Path) -> str:
+    root = _repo_root(cwd)
+    if not root:
+        raise ToolError("not inside a repo", "not_in_repo", "pass cwd, e.g. cwd='/outstagram-server'")
+    args, kind, env, db = [str(x) for x in a.get("args") or []], a["kind"], None, None
+    if kind in ("bun", "npm"):
+        argv, run_cwd = (["bun", "test", *args] if kind == "bun" else ["npm", "test", "--", *args]), root
+    else:
+        venv = _venv_for(root)
+        if not venv:
+            raise ToolError(f"{_rel(root)} has no Python venv yet", "no_venv",
+                            f"install_python_package(cwd='{_rel(root)}', requirements='requirements.txt'"
+                            + (", packages=['pymupdf>=1.24'])  # CI adds pymupdf too" if root == SERVER_REPO else ")"))
+        py, run_cwd = str(venv / "bin" / "python"), root
+        if root == SERVER_REPO:
+            run_cwd, db = _pkg_parent(), True
+        if kind == "pytest":
+            if _run([py, "-c", "import pytest"], root, 30)["exit"] != 0:
+                raise ToolError("pytest is not installed in this repo's venv", "no_pytest",
+                                "outstagram-server tests are modules: use kind='unit', 'integration' or 'ci'. Else "
+                                "install_python_package(packages=['pytest'])")
+            argv, run_cwd = [py, "-m", "pytest", "-q", *args], root
+        elif kind == "python-module":
+            if not args:
+                raise ToolError("args needs a module, e.g. ['outstagram.tests.test_recall']", "bad_args")
+            argv = [py, "-X", "utf8", "-m", *args]
+        else:
+            mods = _ci_modules(root, kind)
+            if args:
+                mods = [m for m in mods if any(x in m for x in args)]
+            if not mods:
+                raise ToolError("no test module matches", "no_tests")
+            argv = [py, "-c", _SUITE, *mods]
+        if db:
+            env = _test_db()
+    jid = _start_job("tests", argv, run_cwd, True, env, venv_of=root)
+    _jobs[jid]["db"] = (env or {}).get("OUTSTAGRAM_DBNAME")
+    return json.dumps({"job_id": jid, "repo": _rel(root), "note": "follow with job_status"})
+
+
+# ------------------------------------------------------------------ GitHub ---------------------------------
+
+async def _github(method: str, path: str, body: Optional[dict] = None, raw: bool = False):
+    tok = os.environ.get("OUTDEV_GITHUB_TOKEN", "")
+    if not tok:
+        raise ToolError("GitHub API access is not set up", "no_github_token",
+                        "the owner adds OUTDEV_GITHUB_TOKEN to .devmcp/secrets/outdev.env (see outdev/README.md)")
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:  # httpx drops the token on cross-host redirects
+        r = await c.request(method, "https://api.github.com" + path, json=body, headers={
+            "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json", "User-Agent": "outdev-mcp"})
+    if r.status_code >= 400:
+        try:
+            msg = r.json().get("message", "")
+        except ValueError:
+            msg = ""
+        raise ToolError(f"GitHub: HTTP {r.status_code} {msg}", "github_error")
+    return r.text if raw else r.json()
+
+
+def _gh_repo(cwd: Path) -> tuple[Path, str, str]:
+    """(repo root, owner/name, current branch)"""
+    root = _repo_root(cwd)
+    if not root:
+        raise ToolError("not inside a repo", "not_in_repo", "pass cwd, e.g. cwd='/outstagram-server'")
+    url = _run(["git", "remote", "get-url", "origin"], root, 10)["stdout"].strip()
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", url)
+    if not m:
+        raise ToolError("origin is not a GitHub repo", "no_github_remote")
+    return root, m.group(1), _run(["git", "branch", "--show-current"], root, 10)["stdout"].strip()
+
+
+async def _github_tool(name: str, a: dict, cwd: Path) -> str:
+    root, repo, branch = await asyncio.to_thread(_gh_repo, cwd)
+    if name == "gh_pr":
+        compare = f"https://github.com/{repo}/compare/main...{branch}?expand=1"
+        if not a.get("title"):
+            return compare
+        if not branch or branch in ("main", "master"):
+            raise ToolError("a PR needs a feature branch", "on_main", "git checkout -b <name>, commit, push, then retry")
+        d = await _github("POST", f"/repos/{repo}/pulls", {"title": a["title"], "body": a.get("body") or "",
+                                                          "head": branch, "base": "main", "draft": True})
+        return json.dumps({"number": d["number"], "url": d["html_url"], "draft": d["draft"]})
+    if name == "ci_status":
+        q = urlencode({"per_page": max(1, min(int(a.get("limit") or 5), 20)), "branch": a.get("branch") or branch or "main"})
+        runs = (await _github("GET", f"/repos/{repo}/actions/runs?{q}"))["workflow_runs"]
+        return json.dumps([{"run_id": x["id"], "workflow": x["name"], "branch": x["head_branch"], "sha": x["head_sha"][:8],
+                            "event": x["event"], "status": x["status"], "conclusion": x["conclusion"],
+                            "title": x["display_title"], "created": x["created_at"], "url": x["html_url"]}
+                           for x in runs], indent=1)
+    jobs = (await _github("GET", f"/repos/{repo}/actions/runs/{int(a['run_id'])}/jobs"))["jobs"]
+    out, n = [], max(1, min(int(a.get("lines") or 150), 1000))
+    for j in jobs:
+        out.append(f"## {j['name']}: {j['status']} {j['conclusion'] or ''}")
+        out += [f"  {s['conclusion'] or s['status']}: {s['name']}" for s in j["steps"]
+                if a.get("all") or s["conclusion"] not in ("success", "skipped")]
+        if j["status"] == "completed" and (a.get("all") or j["conclusion"] != "success"):
+            log = await _github("GET", f"/repos/{repo}/actions/jobs/{j['id']}/logs", raw=True)
+            log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\ufeff", "", log)  # colour codes
+            rows = re.sub(r"(?m)^\d{4}-\d\d-\d\dT[\d:.]+Z ", "", log).splitlines()
+            errs = [i for i, x in enumerate(rows) if x.startswith("##[error]")]
+            out += rows[:errs[0] + 1][-n:] if errs else rows[-n:]  # after the error comes only clean-up noise
+    return _cap("\n".join(out))
+
+
+async def run_tool(session: str, name: str, a: dict) -> str | list:
+    """call_tool in a worker thread: most tools block (git, pip), and calls arrive in parallel."""
+    return await asyncio.to_thread(lambda: asyncio.run(call_tool(session, name, a)))
+
+
+def _error(session: str, a: dict, e: Exception) -> str:
+    """error text + one JSON line the client can act on."""
+    try:
+        cwd = _jail(str(a["cwd"]), WORKSPACE) if a.get("cwd") else _cwd.get(session, WORKSPACE)
+        venv = _venv_for(cwd)
+        where = {"cwd_used": _rel(cwd), "venv": _rel(venv) if venv else None}
+    except (ToolError, OSError, ValueError):
+        where = {}
+    known = isinstance(e, ToolError)
+    info = {"error_code": e.code if known else type(e).__name__, **where, **({"hint": e.hint} if known and e.hint else {})}
+    return f"error: {e if known else f'{type(e).__name__}: {e}'}\n{json.dumps(info)}"
 
 
 async def call_tool(session: str, name: str, a: dict) -> str | list:
     cwd = _cwd.get(session, WORKSPACE)
     if not cwd.exists():
         cwd = WORKSPACE
+    if a.get("cwd"):
+        cwd = _jail(str(a["cwd"]), WORKSPACE)
+        if not cwd.is_dir():
+            raise ToolError(f"cwd is not a directory: {a['cwd']}", "bad_cwd", "e.g. cwd='/outstagram-server'")
     _confirm(name, a)
     if name == "guide":
         return GUIDE
     if name in ("pdf_page_image", "view_image", "pariksha"):
         return await _media_tool(name, a, cwd)
+    if name in ("gh_pr", "ci_status", "ci_logs"):
+        return await _github_tool(name, a, cwd)
     if name == "pwd":
         return _rel(cwd)
     if name == "cd":
@@ -568,7 +796,7 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
         if not p.is_dir():
             raise ToolError("not a directory")
         _cwd[session] = p
-        return _rel(p)
+        return _rel(p) + "\n(only for this MCP session; if your client opens several, pass cwd on each call instead)"
     if name == "ls":
         p = _jail(a.get("path"), cwd)
         if not p.is_dir():
@@ -693,16 +921,7 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
             raise ToolError("destructive git command: call again with confirm=true")
         if args[0] == "config" and any(k in " ".join(args) for k in ("sshCommand", "include", "hooksPath", "url.")):
             raise ToolError("that git config key is managed by the box")
-        _check_argv_paths(["git", *args], cwd)
-        return _fmt(_run(["git", *args], cwd, 300))
-    if name == "gh_pr":
-        root = _repo_root(cwd)
-        if not root:
-            raise ToolError("not inside a repo")
-        br = _run(["git", "branch", "--show-current"], root, 10)["stdout"].strip()
-        url = _run(["git", "remote", "get-url", "origin"], root, 10)["stdout"].strip()
-        m = re.search(r"github\.com[:/](.+?)(?:\.git)?$", url)
-        return f"https://github.com/{m.group(1)}/compare/main...{br}?expand=1" if m else "unknown remote"
+        return _fmt(_run(_argv_paths(["git", *args], cwd), cwd, 300))
     if name == "awk":
         files = [str(_jail(f, cwd)) for f in a.get("files") or []]
         return _fmt(_run(["awk", a["program"], *files], cwd, 60, a.get("stdin") or ""))
@@ -720,13 +939,13 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
         for c in cmds:
             if not c or Path(c[0]).name not in PIPE_ALLOWED or "/" in c[0]:
                 raise ToolError(f"program not allowed: {c[:1]}")
-            _check_argv_paths(c, cwd)
+        cmds = [_argv_paths(c, cwd) for c in cmds]
         timeout = min(float(a.get("timeout_s") or 120), 600)
         env = _run_env(cwd)
         procs, prev = [], None
         try:
             for i, c in enumerate(cmds):
-                p = subprocess.Popen(c, cwd=cwd, env=env, preexec_fn=_demote, text=True,
+                p = subprocess.Popen(c, cwd=cwd, env=env, text=True, **_DEMOTE,
                                      stdin=prev.stdout if prev else subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
                 if prev:
@@ -760,19 +979,21 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
     if name == "install_python_package":
         root = _repo_root(cwd)
         if not root:
-            raise ToolError("cd into a repo first (the venv is per repo: <repo>/.venv)")
-        if not (root / ".venv" / "bin" / "python").exists():
-            r = _run(["python3", "-m", "venv", str(root / ".venv")], root, 300)
+            raise ToolError("not inside a repo (there is one venv per repo)", "not_in_repo",
+                            "pass cwd, e.g. cwd='/outstagram-server'")
+        venv = _tool_venv(root)
+        if not a.get("requirements") and not a.get("packages"):
+            raise ToolError("give packages or requirements", "bad_args")
+        if not (venv / "bin" / "python").exists():
+            r = _run(["python3", "-m", "venv", str(venv)], root, 300)
             if r["exit"] != 0:
                 return _fmt(r)
-        pip = [str(root / ".venv" / "bin" / "pip"), "install", "-q"]
+        pip = [str(venv / "bin" / "pip"), "install", "-q", "--no-cache-dir"]
         if a.get("requirements"):
             pip += ["-r", str(_jail(a["requirements"], cwd))]
         pip += [str(x) for x in a.get("packages") or []]
-        if len(pip) == 3:
-            raise ToolError("give packages or requirements")
         r = _run(pip, root, 900)
-        return _fmt(r) + f"\n(venv: {_rel(root / '.venv')})"
+        return _fmt(r) + f"\n(venv: {_rel(venv)})"
     if name == "install_js_package":
         bun = (cwd / "bun.lock").exists() or (cwd / "bun.lockb").exists()
         pk = [str(x) for x in a.get("packages") or []]
@@ -782,24 +1003,11 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
             argv = ["npm", "install", *(["--save-dev"] if a.get("dev") and pk else []), *pk]
         return _fmt(_run(argv, cwd, 900))
     if name == "run_tests":
-        root = _repo_root(cwd) or cwd
-        args = [str(x) for x in a.get("args") or []]
-        venv = _venv_for(root)
-        py = str(venv / "bin" / "python") if venv else "python3"
-        kind = a["kind"]
-        if kind == "pytest":
-            argv, run_cwd = [py, "-m", "pytest", "-q", *args], root
-        elif kind == "python-module":
-            argv, run_cwd = [py, "-m", *args], root.parent  # outstagram-server tests run as outstagram.tests.x
-        elif kind == "bun":
-            argv, run_cwd = ["bun", "test", *args], root
-        else:
-            argv, run_cwd = ["npm", "test", "--", *args], root
-        return json.dumps({"job_id": _start_job("tests", argv, run_cwd, True)})
+        return _run_tests(a, cwd)
     if name in ("job_status", "kill_job"):
         j = _jobs.get(a["job_id"])
         if not j:
-            raise ToolError("unknown job (jobs are kept until the server restarts)")
+            raise ToolError("unknown job (jobs are kept until the server restarts)", "unknown_job")
         if name == "kill_job":
             try:
                 os.killpg(j["pid"], signal.SIGTERM)
@@ -914,7 +1122,7 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
                             f"--port 8671 --quiet; rc=$?; rm -rf {shlex.quote(str(src))}; exit $rc"]
         return json.dumps({"job_id": _start_job("deploy-staging", argv, WORKSPACE, False, _gcloud_env()),
                            "branch": branch, "note": "takes ~5-8 min; follow with job_status"})
-    raise ToolError(f"unknown tool: {name}")
+    raise ToolError(f"unknown tool: {name}", "unknown_tool")
 
 
 def _gcloud_env() -> dict:
@@ -1088,11 +1296,9 @@ async def mcp(request: Request):
             name, args = params.get("name"), params.get("arguments") or {}
             t0 = time.time()
             try:
-                text, err = await call_tool(session, name, args), False
-            except ToolError as e:
-                text, err = f"error: {e}", True
+                text, err = await run_tool(session, name, args), False
             except Exception as e:  # noqa: BLE001
-                text, err = f"error: {type(e).__name__}: {e}", True
+                text, err = _error(session, args, e), True
             print(json.dumps({"tool": name, "ok": not err, "ms": int((time.time() - t0) * 1000), "session": session[:8]}),
                   flush=True)
             content = text if isinstance(text, list) else [{"type": "text", "text": text}]
