@@ -16,6 +16,7 @@ services:
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/secrets/root.crt:/secrets/root.crt:ro
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/gitconfig:/secrets/gitconfig:ro
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/ssh:/secrets/ssh:ro
+      - /home/ubuntu/cyto/outstagram-workspace/.devmcp/browsers:/opt/browsers:ro
     ports:
       - "127.0.0.1:8895:8000"
     cap_drop: [ALL]

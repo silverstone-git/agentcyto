@@ -2,7 +2,7 @@
 
 `https://t.aryan.cfd/outdev/mcp` → nginx → `127.0.0.1:8895` → container `outdev-mcp` (this folder). An external AI
 gets a jailed dev box over `~/cyto/outstagram-workspace` (outstagram-server, outstagram-mobile, outstagram-web,
-pariksha): files, git, Python/JS, Postgres (prod + staging), Cloud Run deploys, logs. 45 tools; call `guide` first.
+pariksha): files, git, Python/JS, Postgres (prod + staging), Cloud Run deploys, logs. 50 tools; call `guide` first.
 
 ## Connect
 MCP URL `https://outdev.aryan.cfd/outdev/mcp` (own host for Gemini, nginx site `outdev.aryan.cfd`; `t.aryan.cfd/outdev/mcp` still works), OAuth client id/secret from the workspace `env/env.outdevmcp.txt`
@@ -40,6 +40,17 @@ Nothing is written to `~/.gitconfig`, `~/.ssh` or `~/.config/gcloud`. Each repo 
 - `outstagram.*` imports work through the link `.home/pkg/outstagram` -> `outstagram-server`.
 - Each run gets a new empty database on `outdev-testdb` (Postgres 17, CI uses 16; data in RAM, internal network, no
   ports). Databases of finished runs are dropped when the next one starts.
+
+## Browser (`browser`, `browser_inspect`, `browser_close`, `start_dev_server`, `run_e2e`)
+- `browserd.mjs` (Playwright 1.65.1) runs as the runner, starts on first use and talks to `server.py` over a unix socket in
+  `/run/outdev-browser`. At most 3 sessions, closed after 15 idle minutes; one `run_e2e` job at a time.
+- The owner allowed open browsing (2026-12-20). Chromium's own sandbox can't start in this container, so the runner uid and
+  the container are the boundary. `file:` URLs and the cloud metadata address are blocked **in the browser only**.
+- The browser is a copy of the host's build 1255 in `.devmcp/browsers` (read-only, not writable by the runner). Playwright
+  and browser versions go together. To change both: edit the version in the Dockerfile, then
+  `PLAYWRIGHT_BROWSERS_PATH=~/cyto/outstagram-workspace/.devmcp/browsers npx playwright@<version> install chromium-headless-shell`,
+  `chmod -R g-w,o-w` it and rebuild.
+- `run_e2e` maps `import 'playwright'` to this copy (`pw-hook.mjs`), whatever version the repo pins.
 
 ## GitHub API (`ci_status`, `ci_logs`, `gh_pr` with a title)
 Off until `OUTDEV_GITHUB_TOKEN` is in `secrets/outdev.env`. Use a **fine-grained** token limited to the four repos with
