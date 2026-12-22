@@ -23,7 +23,7 @@ def pct(xs, q):
 
 
 STRICT_ALIAS = "heavy-strict"
-STRICT_ALLOWED = {"cli/claude-alt@claude-sonnet-5-6", "cli/claude@claude-sonnet-5-6", "cli/agy@gemini-4-hydrogen-high",
+STRICT_ALLOWED = {"cli/claude-alt@claude-sonnet-5-6", "cli/claude@claude-sonnet-5-6", "cli/claude-alt@claude-opus-5-6", "cli/agy@gemini-4-hydrogen-high",
                   "cli/opencode@opencode-go/gemini-4-argon"}  # keep in sync with config.yaml heavy-strict
 
 

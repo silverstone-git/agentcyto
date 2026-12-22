@@ -52,6 +52,14 @@ model_list:
     litellm_params: {model: cli/claude-alt@claude-sonnet-5-6, num_retries: 0}
   - model_name: claude-cli-opus-alt
     litellm_params: {model: cli/claude-alt@claude-sonnet-5-6, num_retries: 0}
+  # Opus 5.6 on request only (user, 2026-12-22): pick these names directly; they are in no chain and not in
+  # heavy/heavy-strict, so nothing reaches Opus by fallback. strict-claude-opus-5.6 has no fallbacks (R7-safe).
+  - model_name: claude-cli-opus-5.6
+    litellm_params: {model: cli/claude@claude-opus-5-6, num_retries: 0}
+  - model_name: claude-cli-opus-5.6-alt
+    litellm_params: {model: cli/claude-alt@claude-opus-5-6, num_retries: 0}
+  - model_name: strict-claude-opus-5.6
+    litellm_params: {model: cli/claude-alt@claude-opus-5-6, num_retries: 0}
   - model_name: claude-agent
     litellm_params: {model: cli/claude-agent, num_retries: 0}
   - model_name: agy-cli
@@ -245,6 +253,7 @@ router_settings:
     - {"claude-cli-opus": ["claude-cli-opus-alt", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     # Second Claude login (claude-alt): same chains as the primary without looping back to it.
     - {"claude-cli-alt": ["ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
+    - {"claude-cli-opus-5.6": ["claude-cli-opus-5.6-alt", "claude-cli-sonnet"]}
     - {"claude-cli-sonnet-alt": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     - {"claude-cli-opus-alt": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     # CLI chat aliases: one same-family step, then a different provider, then the API tail.

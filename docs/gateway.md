@@ -13,6 +13,9 @@ Source: `cli-gateway/gateway/config.yaml`.
 > **2026-12-22 (user): no Opus.** Every Claude deployment runs Sonnet 5.6 (`--model claude-sonnet-5-6`, Claude Code
 > >= 2.1.355, pinned in `cli-gateway/Dockerfile`). The old names `claude-cli-opus`, `claude-cli-opus-alt` and
 > `strict-claude-opus` still resolve, to Sonnet 5.6, for callers not yet moved to the `*-sonnet` names.
+> **Opus 5.6 on request:** `claude-cli-opus-5.6` (falls back to `claude-cli-opus-5.6-alt`, then `claude-cli-sonnet`),
+> `claude-cli-opus-5.6-alt`, and `strict-claude-opus-5.6` (no fallbacks; accepted by the BFF/gwstats strict sets).
+> They are in no other chain, so only a caller that names them gets Opus.
 
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|

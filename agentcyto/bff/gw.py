@@ -28,7 +28,8 @@ log = logging.getLogger("agentcyto.gw")
 # refused (GatewayError, status None). Text only here: agy/OpenCode drop images, so vision callers need Claude.
 # Keep in sync with outstagram-server forge/llmio.py and lib/ai.py.
 STRICT_ALIAS = "heavy-strict"
-STRICT_BACKENDS = frozenset({"cli/claude-alt@claude-sonnet-5-6", "cli/claude@claude-sonnet-5-6", "cli/agy@gemini-4-hydrogen-high",
+STRICT_BACKENDS = frozenset({"cli/claude-alt@claude-sonnet-5-6", "cli/claude@claude-sonnet-5-6",
+                             "cli/claude-alt@claude-opus-5-6",  # strict-claude-opus-5.6, on request only "cli/agy@gemini-4-hydrogen-high",
                              "cli/opencode@opencode-go/gemini-4-argon"})
 
 
