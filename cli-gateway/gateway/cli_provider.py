@@ -290,57 +290,71 @@ class Result:
     error: str | None = None
 
 
-# Usage cap for the MAIN Claude login (user, 2026-12-18): never spend more than 95% of the 5-hour window, so the
-# person keeps some for their own Claude Code use. The CLI reports the window on every run (`rate_limit_event` ->
-# rate_limit_info.unifiedWindows.five_hour {utilization 0..1, resetsAt epoch}); the last reading is kept in
-# STATE_DIR, and a new main-account run is refused (as a usage-limit error, so fallback chains move on) while it is
-# at or over the cap and the window has not reset. A run already under way finishes, so the cap can be passed by
-# at most one reply.
-CLAUDE_MAIN_5H_CAP = float(os.environ.get("CLAUDE_MAIN_5H_CAP", "0.95"))
+# Usage caps for the MAIN Claude login (user, 2026-12-22: 50% of the 5-hour window, 25% of the weekly one; was 95% of
+# the 5-hour window), so the person keeps the rest for their own Claude Code use. claude-alt has no cap. The CLI
+# reports the account's windows on every run (`rate_limit_event` -> rate_limit_info.unifiedWindows.five_hour /
+# .seven_day {utilization 0..1, resetsAt epoch}): the whole account's use, not only the gateway's. The last readings
+# are kept in STATE_DIR, and a new main-account run is refused (as a usage-limit error, so fallback chains move on)
+# while a window is at or over its cap and has not reset. A run already under way finishes.
+CLAUDE_MAIN_CAPS = {
+    "five_hour": ("5-hour", float(os.environ.get("CLAUDE_MAIN_5H_CAP", "0.50"))),
+    "seven_day": ("weekly", float(os.environ.get("CLAUDE_MAIN_WEEKLY_CAP", "0.25"))),
+}
 _USAGE_FILE = os.path.join(STATE_DIR, "claude-main-usage.json")
 _usage_lock = threading.Lock()
 
 
 def _usage_read() -> dict:
+    """{window: {utilization, resets_at, at}}"""
     try:
         with open(_USAGE_FILE, encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(d, dict):
+        return {}
+    if "utilization" in d:  # the file before the weekly cap: one five_hour reading
+        d = {"five_hour": d}
+    return {k: v for k, v in d.items() if isinstance(v, dict)}
 
 
 def _usage_note(info: dict) -> None:
-    w = ((info.get("unifiedWindows") or {}).get("five_hour") or {})
-    if "utilization" not in w and info.get("rateLimitType") == "five_hour" and info.get("status") != "allowed":
-        w = {"utilization": 1.0, "resetsAt": info.get("resetsAt")}  # rejected without a reading: treat as full
-    if "utilization" not in w:
+    new = {}
+    for name in CLAUDE_MAIN_CAPS:
+        w = (info.get("unifiedWindows") or {}).get(name) or {}
+        if "utilization" not in w and info.get("rateLimitType") == name and info.get("status") == "rejected":
+            w = {"utilization": 1.0, "resetsAt": info.get("resetsAt")}  # rejected without a reading: treat as full
+        if "utilization" in w:
+            new[name] = {"utilization": float(w.get("utilization") or 0), "resets_at": float(w.get("resetsAt") or 0),
+                         "at": time.time()}
+    if not new:
         return
-    rec = {"utilization": float(w.get("utilization") or 0), "resets_at": float(w.get("resetsAt") or 0),
-           "at": time.time()}
     with _usage_lock:
         try:
             os.makedirs(STATE_DIR, exist_ok=True)
             tmp = _USAGE_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(rec, f)
+                json.dump({**_usage_read(), **new}, f)
             os.replace(tmp, _USAGE_FILE)
         except OSError:
             pass
 
 
 def claude_main_blocked(now: float | None = None) -> str | None:
-    """The refusal message when the main Claude login is at its 5-hour cap, else None."""
-    if CLAUDE_MAIN_5H_CAP >= 1:
-        return None
-    d = _usage_read()
+    """The refusal message when the main Claude login is at its 5-hour or weekly cap, else None. With both over,
+    the one that resets last."""
     now = time.time() if now is None else now
-    u, reset = float(d.get("utilization") or 0), float(d.get("resets_at") or 0)
-    if u < CLAUDE_MAIN_5H_CAP or (reset and now >= reset):
+    over = []
+    for name, d in _usage_read().items():
+        label, cap = CLAUDE_MAIN_CAPS.get(name, ("", 1.0))
+        u, reset = float(d.get("utilization") or 0), float(d.get("resets_at") or 0)
+        if cap < 1 and u >= cap and not (reset and now >= reset):
+            over.append((reset or float("inf"), label, u, cap))
+    if not over:
         return None
-    when = time.strftime("%H:%M UTC", time.gmtime(reset)) if reset else "the window reset"
-    return (f"claude (main login) usage limit cap: {u:.0%} of the 5-hour window used, cap "
-            f"{CLAUDE_MAIN_5H_CAP:.0%}; resets at {when}")
+    reset, label, u, cap = max(over)
+    when = "the window reset" if reset == float("inf") else time.strftime("%d %b %H:%M UTC", time.gmtime(reset))
+    return f"claude (main login) usage limit cap: {u:.0%} of the {label} window used, cap {cap:.0%}; resets at {when}"
 
 
 def _status_for(msg: str) -> int:
