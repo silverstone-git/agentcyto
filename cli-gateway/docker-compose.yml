@@ -16,8 +16,9 @@ x-gateway-env: &gateway-env
   CODEX_MAX_PARALLEL: ${CODEX_MAX_PARALLEL:-2}
   GATEWAY_URL: http://gateway:4000
   # The host login is shared (see the volume below), so its settings.json applies; it defaults to opus.
-  # Keep the plain claude-cli model on sonnet (claude-cli-opus passes --model opus, which wins).
-  ANTHROPIC_MODEL: ${CLAUDE_DEFAULT_MODEL:-sonnet}
+  # Keep the plain claude-cli model on Sonnet 5.6 (user, 2026-12-22: no Opus anywhere; the @model deployments pass
+  # --model claude-sonnet-5-6, which wins). The bare "sonnet" alias would mean 5.5.
+  ANTHROPIC_MODEL: ${CLAUDE_DEFAULT_MODEL:-claude-sonnet-5-6}
 
 x-gateway-volumes: &gateway-volumes
   - ./gateway:/app:ro
@@ -27,7 +28,7 @@ x-gateway-volumes: &gateway-volumes
   # so the gateway's .claude.json lives in it, apart from the host's ~/.claude.json. Needs APP_UID = the host user's uid.
   - ${CLAUDE_HOST_DIR:-${HOME}/.claude}:/home/app/.claude
   # Second Claude Code login (own CLAUDE_CONFIG_DIR: .credentials.json, .claude.json, settings, sessions).
-  # Used by cli/claude-alt* deployments (claude-cli-alt, claude-cli-opus-alt in heavy's fallback chain).
+  # Used by cli/claude-alt* deployments (claude-cli-alt, claude-cli-sonnet-alt, heavy and heavy-strict).
   # Log in on the host with `CLAUDE_CONFIG_DIR=~/.claude-alt claude`; never copy the first login's credentials
   # (the rotating refresh token would revoke one side). Pin CLAUDE_ALT_HOST_DIR in .env like CLAUDE_HOST_DIR.
   - ${CLAUDE_ALT_HOST_DIR:-${HOME}/.claude-alt}:/home/app/.claude-alt

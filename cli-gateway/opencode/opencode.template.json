@@ -308,8 +308,8 @@
             "output": 32000
           }
         },
-        "claude-cli-opus": {
-          "name": "Claude Opus via CLI (chat)",
+        "claude-cli-sonnet": {
+          "name": "Claude Sonnet 5.6 via CLI (chat)",
           "capabilities": {
             "tools": false,
             "input": [

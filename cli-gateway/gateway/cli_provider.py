@@ -6,7 +6,7 @@ Model strings (litellm_params.model in config.yaml):
 
     cli/claude           Claude Code, all tools off -> pure chat model
     cli/claude-agent     Claude Code with its own tools, working in /workspace/<conversation>
-    cli/claude@opus      same, passing `--model opus` to the CLI
+    cli/claude@claude-sonnet-5-6  same, passing `--model claude-sonnet-5-6` to the CLI
     cli/claude-alt[@m]   second Claude Code login (CLAUDE_CONFIG_DIR=/home/app/.claude-alt)
     cli/claude-alt-agent same with tools in /workspace/<conversation>
     cli/agy              Antigravity CLI in an empty sandboxed dir

@@ -4,15 +4,19 @@
 model_list:
   # ---------- Preference aliases (best -> worst via router fallbacks) ----------
   - model_name: heavy
-    litellm_params: {model: cli/claude-alt@opus, num_retries: 0}
+    litellm_params: {model: cli/claude-alt@claude-sonnet-5-6, num_retries: 0}
   # heavy-strict (R7, 2026-12-18): content jobs (explanations, forge, enrichment, handouts, PDF parsing). Same head as
   # heavy, fallbacks stop at OpenCode Gemini 4 Argon; exhausted = error (callers re-queue), never a weaker model.
   # The strict-* deployments repeat the allowed backends under names WITHOUT fallback chains of their own, because
-  # LiteLLM follows a fallback model's own fallbacks (claude-cli-opus -> ... -> ember).
+  # LiteLLM follows a fallback model's own fallbacks (claude-cli-sonnet -> ... -> ember).
   - model_name: heavy-strict
-    litellm_params: {model: cli/claude-alt@opus, num_retries: 0}
+    litellm_params: {model: cli/claude-alt@claude-sonnet-5-6, num_retries: 0}
+  # 2026-12-22 (user): Claude content work runs on Sonnet 5.6, never Opus. strict-claude-opus is kept as a
+  # compatibility name for not-yet-updated callers and also runs Sonnet 5.6.
+  - model_name: strict-claude-sonnet
+    litellm_params: {model: cli/claude@claude-sonnet-5-6, num_retries: 0}
   - model_name: strict-claude-opus
-    litellm_params: {model: cli/claude@opus, num_retries: 0}
+    litellm_params: {model: cli/claude@claude-sonnet-5-6, num_retries: 0}
   - model_name: strict-agy-gemini-4-hydrogen-high
     litellm_params: {model: cli/agy@gemini-4-hydrogen-high, num_retries: 0}
   - model_name: strict-opencode-gemini-4-argon
@@ -36,13 +40,18 @@ model_list:
   # in a per-conversation subdir of /workspaces.
   - model_name: claude-cli
     litellm_params: {model: cli/claude, num_retries: 0}
+  - model_name: claude-cli-sonnet
+    litellm_params: {model: cli/claude@claude-sonnet-5-6, num_retries: 0}
+  # claude-cli-opus / claude-cli-opus-alt: old names, now Sonnet 5.6 too (2026-12-22). Use the *-sonnet names.
   - model_name: claude-cli-opus
-    litellm_params: {model: cli/claude@opus, num_retries: 0}
+    litellm_params: {model: cli/claude@claude-sonnet-5-6, num_retries: 0}
   # Second Claude Code login (~/.claude-alt mounted at /home/app/.claude-alt): same CLI, separate account/quota.
   - model_name: claude-cli-alt
     litellm_params: {model: cli/claude-alt, num_retries: 0}
+  - model_name: claude-cli-sonnet-alt
+    litellm_params: {model: cli/claude-alt@claude-sonnet-5-6, num_retries: 0}
   - model_name: claude-cli-opus-alt
-    litellm_params: {model: cli/claude-alt@opus, num_retries: 0}
+    litellm_params: {model: cli/claude-alt@claude-sonnet-5-6, num_retries: 0}
   - model_name: claude-agent
     litellm_params: {model: cli/claude-agent, num_retries: 0}
   - model_name: agy-cli
@@ -219,11 +228,12 @@ router_settings:
     # fails slowly). Utility chains fall back to the thinking-off aliases. Measurements: docs/gateway.md.
     # 2026-12-15 (user's draft): CLI models first. heavy = Claude Opus, then agy Hydrogen (stands in for the draft's
     # OpenCode neon/hydrogen until OpenCode Go lists them), the OpenCode Go chain, Codex Luna, then the API tail.
-    # claude-cli (sonnet) is left out: it shares Opus's 5-hour subscription window, so it fails when Opus does.
+    # Plain claude-cli is left out: it shares the same 5-hour subscription window, so it fails when the head does.
+    # 2026-12-22 (user): every Claude step is Sonnet 5.6 (claude-sonnet-5-6, needs Claude Code >= 2.1.355); no Opus.
     # 2026-12-17: heavy runs the second Claude login first, then the primary Claude login, then the rest.
-    - {"heavy": ["claude-cli-opus", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
+    - {"heavy": ["claude-cli-sonnet", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "opencode-deepseek-v4.1-flash", "opencode-kimi-k3.1-pro", "opencode-step-5", "opencode-claude-haiku-5.5", "codex-gpt-6-luna", "ember", "nemotron-ultra", "nemotron-super", "gemini-flash"]}
     # heavy-strict: allowed backends only (R7). Keep strict-* out of every other chain and give them no fallbacks.
-    - {"heavy-strict": ["strict-claude-opus", "strict-agy-gemini-4-hydrogen-high", "strict-opencode-gemini-4-argon"]}
+    - {"heavy-strict": ["strict-claude-sonnet", "strict-agy-gemini-4-hydrogen-high", "strict-opencode-gemini-4-argon"]}
     - {"heavy-tool": ["ember", "nemotron-super", "nemotron-lightning", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # light (user, 2026-12-15): API models first (fast, ~2-3 s), CLI models as fallbacks in the draft's order.
     # gemini-flash is left out: its 20/day/key free tier is what the forge PYQ jobs run on.
@@ -231,9 +241,11 @@ router_settings:
     - {"light-tool": ["ember", "nemotron-super", "gemini-flash-lite", "nemotron-bolt", "gemini-flash"]}
     # Concrete chat aliases.
     - {"claude-cli": ["claude-cli-alt", "ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
+    - {"claude-cli-sonnet": ["claude-cli-sonnet-alt", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     - {"claude-cli-opus": ["claude-cli-opus-alt", "agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     # Second Claude login (claude-alt): same chains as the primary without looping back to it.
     - {"claude-cli-alt": ["ember", "nemotron-ultra", "nemotron-super", "agy-cli", "gemini-flash"]}
+    - {"claude-cli-sonnet-alt": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     - {"claude-cli-opus-alt": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "opencode-qwen4-max", "codex-gpt-6-luna", "ember", "nemotron-ultra"]}
     # CLI chat aliases: one same-family step, then a different provider, then the API tail.
     - {"agy-gemini-4-hydrogen-xhigh": ["agy-gemini-4-hydrogen-high", "opencode-gemini-4-argon", "ember", "nemotron-ultra"]}
@@ -267,7 +279,7 @@ router_settings:
     # gemini-flash out of quota -> its own family first (fast, no reasoning trap), then a thinking-off Nemotron.
     - {"gemini-flash": ["ember", "gemini-flash-lite", "nemotron-super-fast"]}
     - {"gemini-flash-lite": ["nemotron-bolt", "nemotron-super-fast"]}
-    - {"muse-spark": ["claude-cli-opus", "ember", "nemotron-ultra", "nemotron-super"]}
+    - {"muse-spark": ["claude-cli-sonnet", "ember", "nemotron-ultra", "nemotron-super"]}
     - {"muse-spark-cheap": ["nemotron-super", "claude-cli"]}
     # 2026-12-15 Ember 1.1 (OpenRouter free): ranked just below gemini-flash, above flash-lite and Nemotron, so it
     # leads the quality chains above. It is NOT in the fast/utility chains (light, *-fast, bolt, flash-lite): it

@@ -55,7 +55,7 @@ free-tier model (not part of the `light` chain, and not proxyable through LiteLL
 | `nemotron-lightning` (small model) | NVIDIA Nemotron 3.5 Lightning | Used for titles and summaries. |
 | `gemini-flash`, `gemini-flash-lite` | Gemini API | Free tier has daily caps; free-tier prompts may be used by Google. |
 | `muse-spark` | Meta Muse Spark 1.3 | Paid; runs on the $20 credit. |
-| `claude-cli`, `claude-cli-opus` | Claude Code, tools off | Chat and planning. Text only; OpenCode can't run tools through it. |
+| `claude-cli`, `claude-cli-sonnet` | Claude Code, tools off | Chat and planning. Text only; OpenCode can't run tools through it. |
 | `claude-agent` | Claude Code with its own tools | Edits files in `WORKSPACE_DIR` itself and reports back. |
 | `agy-cli`, `agy-agent` | Antigravity CLI | Same split as Claude. |
 

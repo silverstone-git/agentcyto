@@ -14,7 +14,7 @@ case "${1:-}" in
   claude-alt)
     tool env CLAUDE_CONFIG_DIR=/home/app/.claude-alt claude
     echo
-    echo "Sign in with the second account, then: scripts/smoke.sh --no-fallback claude-cli-opus-alt"
+    echo "Sign in with the second account, then: scripts/smoke.sh --no-fallback claude-cli-sonnet-alt"
     ;;
   agy)
     tool bash -lc 'cd /scratch && agy'

@@ -23,12 +23,12 @@ import httpx
 log = logging.getLogger("agentcyto.gw")
 
 
-# R7 quality floor (2026-12-18): content jobs ask for STRICT_ALIAS (gateway config `heavy-strict`: Opus via two
+# R7 quality floor (2026-12-18): content jobs ask for STRICT_ALIAS (gateway config `heavy-strict`: Sonnet 5.6 via two
 # logins, agy Gemini 4 Hydrogen high, OpenCode Gemini 4 Argon, then an error). A reply served by anything else is
 # refused (GatewayError, status None). Text only here: agy/OpenCode drop images, so vision callers need Claude.
 # Keep in sync with outstagram-server forge/llmio.py and lib/ai.py.
 STRICT_ALIAS = "heavy-strict"
-STRICT_BACKENDS = frozenset({"cli/claude-alt@opus", "cli/claude@opus", "cli/agy@gemini-4-hydrogen-high",
+STRICT_BACKENDS = frozenset({"cli/claude-alt@claude-sonnet-5-6", "cli/claude@claude-sonnet-5-6", "cli/agy@gemini-4-hydrogen-high",
                              "cli/opencode@opencode-go/gemini-4-argon"})
 
 

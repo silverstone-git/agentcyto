@@ -62,11 +62,11 @@ must never be forgotten, the current status and the repository map; everything e
   `docs/bff-and-frontend.md` (Exam handouts API). After deploying, load enrichment: `scripts/kb_enrich.py import|run`.
 - **Knowledge Base (KB)**: SQLite-only (`kb_*` tables + FTS5) compiled from `repo/<skill>/` (one folder per subject: physics, history, ...) by `kb.py`; see `docs/knowledge-base.md` §9.0. Current verified totals: 13 documents, 103,039 nodes, 27,375 equations, 1,452 symbols (an earlier parser bug had dropped one-line `$$…$$` equations; fixed 2026-11-22 — see `docs/knowledge-base.md` §9.7). Attached KB docs are searched per chat turn (FTS5/bm25) and injected into the prompt; admin editing lives on a separate page gated by outsie Google sign-in (`bff/admin_gate.py`).
 - **CLI-first chains + OpenCode/Codex providers** (2026-12-15): `cli/opencode[-agent]@opencode-go/<model>` and
-  `cli/codex[-agent]@<model>` use the box user's own OpenCode Go / ChatGPT logins (bind-mounted); `heavy` = Opus →
+  `cli/codex[-agent]@<model>` use the box user's own OpenCode Go / ChatGPT logins (bind-mounted); `heavy` = Sonnet 5.6 →
   agy Hydrogen → OpenCode Go → Codex Luna → API tail; `light` keeps API models first. `docs/gateway.md` §7.
 - **Second Claude login** (2026-12-17): host `~/.claude-alt` mounted at `/home/app/.claude-alt`;
-  `cli/claude-alt[@model]` runs with that `CLAUDE_CONFIG_DIR`; `heavy` runs `claude-cli-opus-alt` first and falls
-  back to `claude-cli-opus`, and `claude-cli-alt` is first for `claude-cli`. `docs/gateway.md` §7.3,
+  `cli/claude-alt[@model]` runs with that `CLAUDE_CONFIG_DIR`; `heavy` runs `claude-cli-sonnet-alt` first and falls
+  back to `claude-cli-sonnet`, and `claude-cli-alt` is first for `claude-cli`. `docs/gateway.md` §7.3,
   `docs/operations.md` §10.10.
 - **Compute tools** (2026-12-15): `tools` container (no internet, rlimited per call), BFF `/api/tools/*` + MCP at
   `/api/tools/mcp`. `docs/tools.md`.

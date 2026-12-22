@@ -91,7 +91,7 @@ python3 scripts/tools_bench.py --limits > /tmp/bench.json      # report on stder
   with the gateway key. Used by `scripts/pyq_explain.py` (Claude CLI via `--mcp-config`; gateway models via a text
   tool-call loop: the model replies `{"tool": ..., "arguments": {...}}`) and by the in-app tutor
   (`exam_ai.stream_reply`: T1 tools only, <= 3 calls per reply, `AI_TUTOR_TOOLS=0` turns it off).
-- **Delegating a hard subtask** from OpenCode: pick `gateway/claude-cli-opus` or `gateway/codex-gpt-6-luna`
+- **Delegating a hard subtask** from OpenCode: pick `gateway/claude-cli-sonnet` or `gateway/codex-gpt-6-luna`
   (`docs/gateway.md` §7.3).
 
 ## Not yet (T3)

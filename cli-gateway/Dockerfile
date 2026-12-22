@@ -32,8 +32,11 @@ ENV HOME=/home/app \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /home/app
 
-# Claude Code (native installer -> ~/.local/bin/claude)
-RUN curl -fsSL https://claude.ai/install.sh | bash \
+# Claude Code (native installer -> ~/.local/bin/claude). Pinned: the gateway runs Sonnet 5.6 (claude-sonnet-5-6),
+# which 2.1.351 rejects as unrecognized_model; 2.1.355 is the first build verified with it (2026-12-22).
+# DISABLE_AUTOUPDATER is set, so bump this to update (it also busts the layer cache).
+ARG CLAUDE_CODE_VERSION=2.1.355
+RUN curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CODE_VERSION" \
  && claude --version
 
 # Antigravity CLI. The installer's target dir isn't documented, so find the

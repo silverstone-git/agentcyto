@@ -125,7 +125,7 @@ Never echo `$KEY`.
 
 ### 10.10 Claude credentials (shared host login)
 
-`claude-cli`, `claude-cli-opus` and `claude-agent` use the **host's own** `~/.claude` folder, bind-mounted at
+`claude-cli`, `claude-cli-sonnet` and `claude-agent` use the **host's own** `~/.claude` folder, bind-mounted at
 `/home/app/.claude` (`CLAUDE_HOST_DIR` overrides the path; the container's `APP_UID` must be the host user's uid).
 It is shared, not copied: a refresh by the host, the gateway or anything else on that login writes the one
 `.credentials.json` everyone reads. `CLAUDE_CONFIG_DIR` is that folder, so the gateway's `.claude.json` is
@@ -146,17 +146,17 @@ which Docker creates empty, and every Claude model answers 401 *"Not logged in"*
 If the host login itself expires, log in again on the host (`claude`, then `/login`). For a credential that
 nothing else can revoke, put a long-lived token from `scripts/login.sh claude` in `CLAUDE_CODE_OAUTH_TOKEN`.
 
-**Second Claude login (`~/.claude-alt`, added 2026-12-17).** `claude-cli-alt` and `claude-cli-opus-alt` are the
+**Second Claude login (`~/.claude-alt`, added 2026-12-17).** `claude-cli-alt` and `claude-cli-sonnet-alt` are the
 same Claude CLI with `CLAUDE_CONFIG_DIR=/home/app/.claude-alt` (`cli_provider.py`, `CLAUDE_ALT_CONFIG_DIR`). The
 host's `~/.claude-alt` is bind-mounted there; `cli-gateway/.env` pins `CLAUDE_ALT_HOST_DIR=/home/ubuntu/.claude-alt`
 for the same `sudo`/`HOME=/root` reason as `CLAUDE_HOST_DIR`. It is a separate account login, not a copy: log in on
 the host with `CLAUDE_CONFIG_DIR=~/.claude-alt claude` then `/login` (or `bash cli-gateway/scripts/login.sh
 claude-alt` inside the container). Check with `CLAUDE_CONFIG_DIR=~/.claude-alt claude auth status --text`. It is
-the first fallback of `claude-cli-opus`; `heavy` runs the alt login first and falls back to the primary login
-(`claude-cli-opus`), so when the alt account's quota is exhausted the same Opus request retries on the primary
+the first fallback of `claude-cli-sonnet`; `heavy` runs the alt login first and falls back to the primary login
+(`claude-cli-sonnet`), so when the alt account's quota is exhausted the same Sonnet 5.6 request retries on the primary
 account before leaving Claude. Verify both mounts with
 `docker inspect cli-gateway-gateway-1 --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep claude` and
-smoke with `bash cli-gateway/scripts/smoke.sh --no-fallback claude-cli-opus claude-cli-opus-alt`.
+smoke with `bash cli-gateway/scripts/smoke.sh --no-fallback claude-cli-sonnet claude-cli-sonnet-alt`.
 
 ### 10.11 Web shell (ttyd at `/tty`)
 

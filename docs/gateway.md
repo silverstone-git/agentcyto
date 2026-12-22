@@ -10,10 +10,14 @@ Source: `cli-gateway/gateway/config.yaml`.
 
 ### 7.1 Mode aliases (what the UI/BFF should call)
 
+> **2026-12-22 (user): no Opus.** Every Claude deployment runs Sonnet 5.6 (`--model claude-sonnet-5-6`, Claude Code
+> >= 2.1.355, pinned in `cli-gateway/Dockerfile`). The old names `claude-cli-opus`, `claude-cli-opus-alt` and
+> `strict-claude-opus` still resolve, to Sonnet 5.6, for callers not yet moved to the `*-sonnet` names.
+
 | Alias | Primary deployment | Fallback chain (ordered) |
 |---|---|---|
-| `heavy` | `cli/claude-alt@opus` | `claude-cli-opus` → `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
-| `heavy-strict` | `cli/claude-alt@opus` | `strict-claude-opus` (`cli/claude@opus`) → `strict-agy-gemini-4-hydrogen-high` → `strict-opencode-gemini-4-argon`, then **error** (no weaker model). For content jobs (R7, 2026-12-18): callers treat exhaustion as retry-later and check `x-litellm-model-name` ∈ {`cli/claude-alt@opus`, `cli/claude@opus`, `cli/agy@gemini-4-hydrogen-high`, `cli/opencode@opencode-go/gemini-4-argon`}. The `strict-*` names have no fallbacks of their own on purpose: LiteLLM follows a fallback model's own chain. The `strict-*` names are also called directly where a fixed backend is needed (forge writers/planners/blind solvers, PYQ key solver: one per family). Callers (2026-12-18): outstagram pyq-extract job, pyq_explain, AI question generation, agentcyto KB summaries/enrichment (`kb_enrich.py`), handouts. Each GW log line carries `job` (header `x-gw-job`, else the User-Agent name). |
+| `heavy` | `cli/claude-alt@claude-sonnet-5-6` | `claude-cli-sonnet` → `agy-gemini-4-hydrogen-high` → `opencode-gemini-4-argon` → `opencode-qwen4-max` → `opencode-deepseek-v4.1-flash` → `opencode-kimi-k3.1-pro` → `opencode-step-5` → `opencode-claude-haiku-5.5` → `codex-gpt-6-luna` → `ember` → `nemotron-ultra` → `nemotron-super` → `gemini-flash` |
+| `heavy-strict` | `cli/claude-alt@claude-sonnet-5-6` | `strict-claude-sonnet` (`cli/claude@claude-sonnet-5-6`) → `strict-agy-gemini-4-hydrogen-high` → `strict-opencode-gemini-4-argon`, then **error** (no weaker model). For content jobs (R7, 2026-12-18): callers treat exhaustion as retry-later and check `x-litellm-model-name` ∈ {`cli/claude-alt@claude-sonnet-5-6`, `cli/claude@claude-sonnet-5-6`, `cli/agy@gemini-4-hydrogen-high`, `cli/opencode@opencode-go/gemini-4-argon`}. The `strict-*` names have no fallbacks of their own on purpose: LiteLLM follows a fallback model's own chain. The `strict-*` names are also called directly where a fixed backend is needed (forge writers/planners/blind solvers, PYQ key solver: one per family). Callers (2026-12-18): outstagram pyq-extract job, pyq_explain, AI question generation, agentcyto KB summaries/enrichment (`kb_enrich.py`), handouts. Each GW log line carries `job` (header `x-gw-job`, else the User-Agent name). |
 | `heavy-tool` | `nvidia/nemotron-3-ultra-550b-a55b` | `ember` → `nemotron-super` → `nemotron-lightning` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
 | `light` | `nvidia/nemotron-3.5-super-vl-120b-a12b`, **thinking off** (since 2026-12-09) | `gemini-flash-lite` → `nemotron-ultra-fast` → `opencode-muse-ember-1.1` → `agy-gemini-4-hydrogen-low` → `opencode-mimo-v2.6-pro` → `opencode-deepseek-v4.1-flash` → `opencode-minimax-m4` → `opencode-glm-5.4` → `opencode-mimo-v2.6-flash` → `codex-gpt-6-luna` → `codex-gpt-5.6-luna` → `nemotron-bolt` |
 | `light-tool` | `nvidia/nemotron-3.5-lightning-30b-a3b` | `ember` → `nemotron-super` → `gemini-flash-lite` → `nemotron-bolt` → `gemini-flash` |
@@ -21,8 +25,8 @@ Source: `cli-gateway/gateway/config.yaml`.
 **2026-12-17: second Claude Code login in `heavy`.** The host's `~/.claude-alt` is bind-mounted at
 `/home/app/.claude-alt` (`CLAUDE_ALT_HOST_DIR`); models named `cli/claude-alt[@model]` run with
 `CLAUDE_CONFIG_DIR=/home/app/.claude-alt`, so they use that account's own credentials, settings and quota.
-`claude-cli-opus-alt` is the first fallback of `claude-cli-opus`, while `heavy` itself runs the alt login first and
-falls back to `claude-cli-opus` (primary login). `claude-cli-alt` is the first fallback of `claude-cli`. It is a
+`claude-cli-sonnet-alt` is the first fallback of `claude-cli-sonnet`, while `heavy` itself runs the alt login first and
+falls back to `claude-cli-sonnet` (primary login). `claude-cli-alt` is the first fallback of `claude-cli`. It is a
 separate login (never a copy of `~/.claude/.credentials.json`: the rotating refresh token would revoke one side).
 Agent models still have no fallback chain.
 
@@ -88,9 +92,9 @@ The old `nemotron-3-super-120b-a12b` ID no longer exists in the NVIDIA catalog; 
 | Alias | Model string | Behaviour |
 |---|---|---|
 | `claude-cli` | `cli/claude` | chat, tools off |
-| `claude-cli-opus` | `cli/claude@opus` | chat, Opus |
+| `claude-cli-sonnet` | `cli/claude@claude-sonnet-5-6` | chat, Sonnet 5.6 |
 | `claude-cli-alt` | `cli/claude-alt` | chat, second Claude login (`~/.claude-alt`) |
-| `claude-cli-opus-alt` | `cli/claude-alt@opus` | chat, Opus on the second Claude login |
+| `claude-cli-sonnet-alt` | `cli/claude-alt@claude-sonnet-5-6` | chat, Sonnet 5.6 on the second Claude login |
 | `claude-agent` | `cli/claude-agent` | tools on, per-conversation workspace |
 | `agy-cli` | `cli/agy` | chat, sandboxed empty dir |
 | `agy-agent` | `cli/agy-agent` | tools on, per-conversation workspace |
@@ -160,10 +164,10 @@ _MODEL_RE = ^(claude|agy|muse|opencode|codex)(-alt)?(-agent)?(@<cli-model>)?$
 ```
 Spec(tool="muse", agent=True, cli_model="muse-spark-1.3-contributor", account=None)
 ```
-`cli/claude-alt@opus` returns `Spec(tool="claude", agent=False, cli_model="opus", account="alt")`;
+`cli/claude-alt@claude-sonnet-5-6` returns `Spec(tool="claude", agent=False, cli_model="claude-sonnet-5-6", account="alt")`;
 `-alt` is only valid on `claude`.
 
-`Spec.scope` is `"<tool>[-<account>]|agent|model"` (e.g. `claude-alt|chat|opus`) and is part of the session hash,
+`Spec.scope` is `"<tool>[-<account>]|agent|model"` (e.g. `claude-alt|chat|claude-sonnet-5-6`) and is part of the session hash,
 so the two Claude logins never share a native session id.
 
 ### 8.3 Message normalization

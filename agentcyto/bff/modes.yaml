@@ -73,7 +73,7 @@ chat_models:
   - muse-spark
   - muse-spark-cheap
   - claude-cli
-  - claude-cli-opus
+  - claude-cli-sonnet
   - agy-cli
   - muse-cli
   - agy-gemini-4-hydrogen-high
@@ -99,7 +99,8 @@ agent_models:
 price_usd_per_million:
   muse-spark: 3.00
   muse-spark-cheap: 0.30
-  claude-cli-opus: 15.00
+  claude-cli-sonnet: 3.00
+  claude-cli-opus: 3.00   # old name, now Sonnet 5.6
   claude-cli: 3.00
   claude-agent: 15.00
   gemini-flash: 0.30
