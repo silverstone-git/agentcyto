@@ -614,7 +614,7 @@ Papers (check, picture cleaning, page viewing, publishing): paper(action='help')
 Never print secrets; env/ is closed to tools and programs; env_keys shows names + fingerprints only. Back up before any write to prod data.
 Credentials are scoped to this folder (.devmcp, not readable through tools): per-repo deploy keys, a GCP service
 account, the DB DSNs. Programs you run get none of them.
-Paths: '/' is the workspace root in every tool and in program arguments; the real path ({WORKSPACE}/...) works too.
+Paths: '/' is the workspace root in every tool and in program arguments, except inside a bash command (there '/' is the real root: use relative paths); the real path ({WORKSPACE}/...) works too.
 Pass cwd='/outstagram-server' on each call instead of relying on cd: cd only lasts for one MCP session, and some clients
 open several.
 Typical loop (cwd on every call): git ['checkout','-b','fix/x'] -> grep/show_file_content -> edit_file / edit_files ->
@@ -1077,7 +1077,7 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
     if name == "show_file_content":
         p = _jail(a["path"], cwd)
         if not p.is_file():
-            raise ToolError("not a file")
+            raise ToolError("this is a folder, not a file" if p.is_dir() else "no such file")
         if p.stat().st_size > 20_000_000:
             raise ToolError("file over 20 MB: use start_line/end_line with tail_log or grep")
         lines = p.read_text("utf-8", errors="replace").splitlines()
