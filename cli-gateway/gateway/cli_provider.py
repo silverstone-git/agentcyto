@@ -141,7 +141,7 @@ def _text(content: Any) -> str:
                 if p.get("type") == "text" or "text" in p:
                     parts.append(str(p.get("text", "")))
                 elif p.get("type") in ("image_url", "image", "input_image"):
-                    parts.append("[image omitted]")
+                    parts.append("[picture]")
         return "\n".join(parts)
     return str(content)
 
@@ -164,6 +164,30 @@ def _images(content: Any) -> list[tuple[str, str]]:
         if m:
             out.append((m[1], "".join(m[2].split())))
     return out[:MAX_CLI_IMAGES]
+
+
+def _has_images(content: Any) -> bool:
+    return isinstance(content, list) and any(
+        isinstance(p, dict) and p.get("type") in ("image_url", "image", "input_image") for p in content)
+
+
+def turn_images(spec: Spec, messages: list[dict], resumed: bool) -> list[tuple[str, str]]:
+    """Pictures to hand to this run. A resumed native session already holds the earlier ones, so only the newest
+    message counts; otherwise those of every user message (the Outstagram tutor puts the question's figure in the
+    first one). A backend that would lose a picture refuses (400), so the chain moves on to one that can see it
+    instead of answering "I can't see the figure" (2026-12-24)."""
+    users = [m.get("content") for m in messages if m.get("role") == "user"]
+    if resumed:
+        last = next((m for m in reversed(messages) if m.get("role") not in ("system", "developer")), {})
+        users = [last.get("content")] if last.get("role") == "user" else []
+    users = [c for c in users if _has_images(c)]
+    if not users:
+        return []
+    images = [i for c in users for i in _images(c)] if spec.tool == "claude" else []
+    if not images and not spec.agent:
+        raise CustomLLMError(status_code=400, message=f"{spec.tool}: cannot read the attached picture"
+                             + (" (send it as a base64 data URL, not a link)" if spec.tool == "claude" else ""))
+    return images[-MAX_CLI_IMAGES:]
 
 
 def claude_stdin(prompt: str, images: list[tuple[str, str]]) -> str:
@@ -384,7 +408,7 @@ def build_command(spec: Spec, prompt: str, system: str, session_id: str | None,
     """Return (argv, stdin_text, cleanup_path)."""
     if spec.tool == "claude":
         argv = [CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-        if images:  # the newest message's images go in as content blocks
+        if images:  # pictures go in as content blocks
             argv += ["--input-format", "stream-json"]
         if session_id:
             argv += ["--resume", session_id]
@@ -715,10 +739,8 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
     spec = parse_model(model)
     system, convo = split_messages(messages)
     history, latest = convo[:-1], convo[-1][1]
-    last = next((m for m in reversed(messages) if m.get("role") not in ("system", "developer")), {})
-    images = _images(last.get("content")) if last.get("role") == "user" and spec.tool == "claude" else []
-
     session_id = store().get(history_key(spec, history, session)) if history else None
+    images = turn_images(spec, messages, bool(session_id))
     # Per-conversation workspace for agent models. The BFF supplies a validated
     # browser session id; without one (OpenCode/direct calls) keep the legacy
     # hash of the first user message so existing workspaces stay stable.
@@ -748,6 +770,7 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
     # Stale session (e.g. CLI state wiped): replay once into a fresh session.
     if final and final.error and session_id and not emitted and _status_for(final.error) not in (429, 401):
         final = None
+        images = turn_images(spec, messages, False)
         async for item in run_cli(spec, transcript_prompt(history, latest), system, None, workspace_id, images):
             if isinstance(item, Result):
                 final = item

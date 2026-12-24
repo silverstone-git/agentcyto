@@ -181,7 +181,8 @@ so the two Claude logins never share a native session id.
 
 ### 8.3 Message normalization
 
-- `_text()` flattens string/list content parts; image parts become `[image omitted]`.
+- `_text()` flattens string/list content parts; image parts become `[picture]`. Claude gets the pictures of all user messages (base64 data URLs only, newest 8);
+  a chat backend that would lose a picture answers 400, so the chain moves on to one that can see it.
 - `_norm()` converts roles: `tool`/`function` messages become `user` with a `[tool result …]` prefix; assistant tool calls are appended as `[called fn(args)]`.
 - `split_messages()` extracts system/developer text, drops it from the conversation by default, and returns `(system, convo)`.
 - `transcript_prompt()` wraps earlier turns in `<turn role="…">` tags for replay into a fresh CLI session.
