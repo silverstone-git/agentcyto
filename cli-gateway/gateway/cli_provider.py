@@ -315,8 +315,8 @@ class Result:
 
 
 # Usage caps for the Claude logins. Main (user, 2026-12-22): 50% of the 5-hour window, 25% of the weekly one, so the
-# person keeps the rest for their own Claude Code use. claude-alt (user, 2026-12-24): the
-# whole 5-hour window for now (0.70 before); 0.99 so that a full window is not tried again and again. The CLI
+# person keeps the rest for their own Claude Code use. claude-alt (user, 2026-12-24 20:00): 90%
+# of the 5-hour window (0.70, then all of it, earlier that day). The CLI
 # reports the account's windows on every run (`rate_limit_event` -> rate_limit_info.unifiedWindows.five_hour /
 # .seven_day {utilization 0..1, resetsAt epoch}): the whole account's use, not only the gateway's. The last readings
 # are kept in STATE_DIR (one file per login), and a new run on that login is refused (as a usage-limit error, so fallback chains move on)
@@ -327,7 +327,7 @@ CLAUDE_CAPS = {
         "seven_day": ("weekly", float(os.environ.get("CLAUDE_MAIN_WEEKLY_CAP", "0.25"))),
     },
     "alt": {
-        "five_hour": ("5-hour", float(os.environ.get("CLAUDE_ALT_5H_CAP", "0.99"))),
+        "five_hour": ("5-hour", float(os.environ.get("CLAUDE_ALT_5H_CAP", "0.90"))),
         "seven_day": ("weekly", float(os.environ.get("CLAUDE_ALT_WEEKLY_CAP", "1"))),
     },
 }
