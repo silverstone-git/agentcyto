@@ -48,6 +48,9 @@ Nothing is written to `~/.gitconfig`, `~/.ssh` or `~/.config/gcloud`. Each repo 
 A full rebuild needs about 4 GB free for a while (on 2026-12-24 one filled the shared disk). When only `server.py`, `browserd.mjs` or
 `pw-hook.mjs` changed, put the new code on top of the image that is there: `docker build -q -f Dockerfile.code -t outdev-mcp:next .`, run the
 test above against `outdev-mcp:next`, and only if it exits 0: `docker tag outdev-mcp:next outdev-mcp:local && docker compose up -d --no-build outdev`.
+This still unpacks the old image into the build cache: about 2.1 GB until it is cleaned, so have 4 GB free here too (measured 2026-12-24).
+Clean up at once: `docker rmi` the replaced image by ID, then `docker buildx prune -f --all --filter id=<id>` for each cache entry created by
+this build (`docker buildx du --verbose`, "Created at"). Entries go child first, so repeat until none is left. Never prune without the ID filter.
 
 ## Papers, shell, merge, keys (2026-12-24)
 - `paper(action=...)`: a past paper from PDF to the real site (`action='help'` lists the steps). It calls the Pariksha OS tools `pyq_import_*`
