@@ -41,6 +41,16 @@ Nothing is written to `~/.gitconfig`, `~/.ssh` or `~/.config/gcloud`. Each repo 
 - Each run gets a new empty database on `outdev-testdb` (Postgres 17, CI uses 16; data in RAM, internal network, no
   ports). Databases of finished runs are dropped when the next one starts.
 
+- The server's own tools: `docker run --rm -v ~/cyto/agentcyto/outdev/test_tools.py:/t.py:ro outdev-mcp:local python /t.py` (no network, no
+  real workspace). Run it on a fresh build before `up -d`.
+
+## Papers, shell, merge, keys (2026-12-24)
+- `paper(action=...)`: a past paper from PDF to the real site (`action='help'` lists the steps). It calls the Pariksha OS tools `pyq_import_*`
+  and `pyq_paper_*`, so checks, picture cleaning, page views and publishing need nothing from the owner's PC.
+- `bash` = a shell as the runner; `edit_files` = many exact edits, all or nothing; `gh_merge` = squash-merge, refused unless every check passed.
+- `env/` holds live keys and is world-readable on the host. In the container it is covered by an empty tmpfs; the real folder is mounted
+  read-only under `/root` (closed to the runner) for `env_keys` only.
+
 ## Browser (`browser`, `browser_inspect`, `browser_close`, `start_dev_server`, `run_e2e`)
 - `browserd.mjs` (Playwright 1.65.1) runs as the runner, starts on first use and talks to `server.py` over a unix socket in
   `/run/outdev-browser`. At most 3 sessions, closed after 15 idle minutes; one `run_e2e` job at a time.

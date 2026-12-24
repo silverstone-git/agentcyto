@@ -17,6 +17,10 @@ services:
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/gitconfig:/secrets/gitconfig:ro
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/ssh:/secrets/ssh:ro
       - /home/ubuntu/cyto/outstagram-workspace/.devmcp/browsers:/opt/browsers:ro
+      # env/ holds live keys, world-readable on the host. In here only env_keys (root) may see it: /root is closed to the runner.
+      - /home/ubuntu/cyto/outstagram-workspace/env:/root/env:ro
+    tmpfs:
+      - /home/ubuntu/cyto/outstagram-workspace/env:size=4k,mode=0555
     ports:
       - "127.0.0.1:8895:8000"
     cap_drop: [ALL]
