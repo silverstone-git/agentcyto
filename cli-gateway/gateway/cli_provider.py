@@ -315,7 +315,8 @@ class Result:
 
 
 # Usage caps for the Claude logins. Main (user, 2026-12-22): 50% of the 5-hour window, 25% of the weekly one, so the
-# person keeps the rest for their own Claude Code use. claude-alt (user, 2026-12-24): 70% of the 5-hour window. The CLI
+# person keeps the rest for their own Claude Code use. claude-alt (user, 2026-12-24): the
+# whole 5-hour window for now (0.70 before); 0.99 so that a full window is not tried again and again. The CLI
 # reports the account's windows on every run (`rate_limit_event` -> rate_limit_info.unifiedWindows.five_hour /
 # .seven_day {utilization 0..1, resetsAt epoch}): the whole account's use, not only the gateway's. The last readings
 # are kept in STATE_DIR (one file per login), and a new run on that login is refused (as a usage-limit error, so fallback chains move on)
@@ -326,7 +327,7 @@ CLAUDE_CAPS = {
         "seven_day": ("weekly", float(os.environ.get("CLAUDE_MAIN_WEEKLY_CAP", "0.25"))),
     },
     "alt": {
-        "five_hour": ("5-hour", float(os.environ.get("CLAUDE_ALT_5H_CAP", "0.70"))),
+        "five_hour": ("5-hour", float(os.environ.get("CLAUDE_ALT_5H_CAP", "0.99"))),
         "seven_day": ("weekly", float(os.environ.get("CLAUDE_ALT_WEEKLY_CAP", "1"))),
     },
 }
@@ -404,14 +405,17 @@ def _status_for(msg: str) -> int:
 
 
 def build_command(spec: Spec, prompt: str, system: str, session_id: str | None,
-                  cwd: str, images: list[tuple[str, str]] | None = None) -> tuple[list[str], str | None, str | None]:
-    """Return (argv, stdin_text, cleanup_path)."""
+                  cwd: str, images: list[tuple[str, str]] | None = None,
+                  keep: bool = True) -> tuple[list[str], str | None, str | None]:
+    """Return (argv, stdin_text, cleanup_path). keep=False: Claude writes no transcript (one-off jobs, see run_turn)."""
     if spec.tool == "claude":
         argv = [CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if images:  # pictures go in as content blocks
             argv += ["--input-format", "stream-json"]
         if session_id:
             argv += ["--resume", session_id]
+        elif not keep:
+            argv += ["--no-session-persistence"]
         if spec.cli_model:
             argv += ["--model", spec.cli_model]
         if spec.agent:
@@ -539,7 +543,7 @@ def _opencode_error(ev: dict) -> str:
 
 async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
                   workspace_id: str | None = None,
-                  images: list[tuple[str, str]] | None = None) -> AsyncIterator[str | Result]:
+                  images: list[tuple[str, str]] | None = None, keep: bool = True) -> AsyncIterator[str | Result]:
     """Yield text deltas (str) as they arrive, then one final Result."""
     if spec.tool == "muse" and not session_id:
         session_id = str(uuid.uuid4())
@@ -549,7 +553,7 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
     if claude_login and (blocked := claude_blocked(claude_login)):
         yield Result(error=blocked)
         return
-    argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
+    argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images, keep)
     try:
         env = None
         if spec.tool == "claude" and spec.account == "alt":
@@ -741,6 +745,9 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
     history, latest = convo[:-1], convo[-1][1]
     session_id = store().get(history_key(spec, history, session)) if history else None
     images = turn_images(spec, messages, bool(session_id))
+    # A single message without a browser session is a one-off job (page reading, explanations): nobody continues it, and its
+    # transcript holds the page pictures (2.6 GB in a week, 2026-12-24). If somebody does, the turns are replayed.
+    keep = bool(session or history or spec.agent or spec.tool != "claude")
     # Per-conversation workspace for agent models. The BFF supplies a validated
     # browser session id; without one (OpenCode/direct calls) keep the legacy
     # hash of the first user message so existing workspaces stay stable.
@@ -760,7 +767,7 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
 
     final: Result | None = None
     emitted = False
-    async for item in run_cli(spec, prompt, system, session_id, workspace_id, images):
+    async for item in run_cli(spec, prompt, system, session_id, workspace_id, images, keep):
         if isinstance(item, Result):
             final = item
         else:
@@ -780,7 +787,7 @@ async def run_turn(model: str, messages: list[dict], session: str | None = None)
     assert final is not None
     if final.error:
         raise CustomLLMError(status_code=_status_for(final.error), message=f"{spec.tool}: {final.error}")
-    if final.session_id:
+    if final.session_id and keep:
         done = convo + [("assistant", final.text.strip())]
         store().put(history_key(spec, done, session), store_scope, final.session_id, len(done))
     yield final
