@@ -1,0 +1,4 @@
+# Code-only update on top of the image already on the box (README, "Deploying a change"). Needs almost no disk.
+FROM outdev-mcp:local
+COPY browserd.mjs pw-hook.mjs /opt/pw/
+COPY server.py /app/

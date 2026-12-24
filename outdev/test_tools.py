@@ -53,6 +53,9 @@ for t, a in (("show_file_content", {"path": "/env/env.x.txt"}), ("ls", {"path": 
     check(f"{t} refuses {a['path']}", e is not None and "closed" in o, o)
 o, e = call("env_keys", path="/env")
 check("env_keys: names, never values", "LIVE_KEY" in o and "verysecret" not in o, o)
+(REAL / "env.y.txt").write_text("OTHER=1\n")
+o, e = call("env_keys", path="/env/env.x.txt")
+check("env_keys: one file", "LIVE_KEY" in o and "OTHER" not in o, o)
 o, e = call("env_keys", path="/env/../../etc")
 check("env_keys: no way out", e is not None, o)
 

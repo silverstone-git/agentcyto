@@ -44,6 +44,11 @@ Nothing is written to `~/.gitconfig`, `~/.ssh` or `~/.config/gcloud`. Each repo 
 - The server's own tools: `docker run --rm -v ~/cyto/agentcyto/outdev/test_tools.py:/t.py:ro outdev-mcp:local python /t.py` (no network, no
   real workspace). Run it on a fresh build before `up -d`.
 
+## Deploying a change without filling the disk
+A full rebuild needs about 4 GB free for a while (on 2026-12-24 one filled the shared disk). When only `server.py`, `browserd.mjs` or
+`pw-hook.mjs` changed, put the new code on top of the image that is there: `docker build -q -f Dockerfile.code -t outdev-mcp:next .`, run the
+test above against `outdev-mcp:next`, and only if it exits 0: `docker tag outdev-mcp:next outdev-mcp:local && docker compose up -d --no-build outdev`.
+
 ## Papers, shell, merge, keys (2026-12-24)
 - `paper(action=...)`: a past paper from PDF to the real site (`action='help'` lists the steps). It calls the Pariksha OS tools `pyq_import_*`
   and `pyq_paper_*`, so checks, picture cleaning, page views and publishing need nothing from the owner's PC.

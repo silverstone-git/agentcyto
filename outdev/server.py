@@ -1299,7 +1299,7 @@ async def call_tool(session: str, name: str, a: dict) -> str | list:
     if name == "env_keys":
         want = str(a.get("path") or "").strip().strip("/")
         in_env = want.removeprefix(str(WORKSPACE).strip("/")).strip("/").split("/")[0] == "env" and ".." not in want
-        base = ENV_REAL if in_env else _jail(a.get("path"), cwd)
+        base = ENV_REAL / want.split("env", 1)[1].strip("/") if in_env else _jail(a.get("path"), cwd)
         out = []
         files = [base] if base.is_file() else [f for f in base.rglob("*") if f.is_file() and re.search(
             r"(^\.env|\.env$|^env\.|\.env\.|secrets?\.)", f.name) and not ({"node_modules", ".git", ".venv"} & set(f.parts))]
