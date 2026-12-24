@@ -33,10 +33,11 @@ falls back to `claude-cli-sonnet` (primary login). `claude-cli-alt` is the first
 separate login (never a copy of `~/.claude/.credentials.json`: the rotating refresh token would revoke one side).
 Agent models still have no fallback chain.
 
-**Caps on the main Claude login** (2026-12-22; `cli_provider.py`): new runs are refused as a usage limit once the
+**Caps on the Claude logins** (2026-12-22, alt added 2026-12-24; `cli_provider.py`, `CLAUDE_CAPS`): new runs on the main login are refused as a usage limit once the
 account is at 50% of its 5-hour window (`CLAUDE_MAIN_5H_CAP`) or 25% of its weekly window (`CLAUDE_MAIN_WEEKLY_CAP`),
 until that window resets; chains then move on. The reading is the whole account's use (also outside the gateway), kept in
-`/state/claude-main-usage.json`. `claude-alt` has no cap.
+`/state/claude-main-usage.json`. `claude-alt` stops at 70% of its 5-hour window (`CLAUDE_ALT_5H_CAP`,
+`/state/claude-alt-usage.json`), no weekly cap. `strict-claude-sonnet-alt` = the alt login with no fallbacks.
 
 **2026-12-15: CLI models first (user's draft, `AGENTCYTO_HTGR_HANDOUT.md` in the workspace).** `heavy` runs Claude
 Opus, then the CLI chain: agy Gemini 4 Hydrogen (stands in for OpenCode's `gemini-4-neon`/`gemini-4-hydrogen`,

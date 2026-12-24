@@ -290,24 +290,33 @@ class Result:
     error: str | None = None
 
 
-# Usage caps for the MAIN Claude login (user, 2026-12-22: 50% of the 5-hour window, 25% of the weekly one; was 95% of
-# the 5-hour window), so the person keeps the rest for their own Claude Code use. claude-alt has no cap. The CLI
+# Usage caps for the Claude logins. Main (user, 2026-12-22): 50% of the 5-hour window, 25% of the weekly one, so the
+# person keeps the rest for their own Claude Code use. claude-alt (user, 2026-12-24): 70% of the 5-hour window. The CLI
 # reports the account's windows on every run (`rate_limit_event` -> rate_limit_info.unifiedWindows.five_hour /
 # .seven_day {utilization 0..1, resetsAt epoch}): the whole account's use, not only the gateway's. The last readings
-# are kept in STATE_DIR, and a new main-account run is refused (as a usage-limit error, so fallback chains move on)
+# are kept in STATE_DIR (one file per login), and a new run on that login is refused (as a usage-limit error, so fallback chains move on)
 # while a window is at or over its cap and has not reset. A run already under way finishes.
-CLAUDE_MAIN_CAPS = {
-    "five_hour": ("5-hour", float(os.environ.get("CLAUDE_MAIN_5H_CAP", "0.50"))),
-    "seven_day": ("weekly", float(os.environ.get("CLAUDE_MAIN_WEEKLY_CAP", "0.25"))),
+CLAUDE_CAPS = {
+    "main": {
+        "five_hour": ("5-hour", float(os.environ.get("CLAUDE_MAIN_5H_CAP", "0.50"))),
+        "seven_day": ("weekly", float(os.environ.get("CLAUDE_MAIN_WEEKLY_CAP", "0.25"))),
+    },
+    "alt": {
+        "five_hour": ("5-hour", float(os.environ.get("CLAUDE_ALT_5H_CAP", "0.70"))),
+        "seven_day": ("weekly", float(os.environ.get("CLAUDE_ALT_WEEKLY_CAP", "1"))),
+    },
 }
-_USAGE_FILE = os.path.join(STATE_DIR, "claude-main-usage.json")
 _usage_lock = threading.Lock()
 
 
-def _usage_read() -> dict:
+def _usage_file(account: str) -> str:
+    return os.path.join(STATE_DIR, f"claude-{account}-usage.json")
+
+
+def _usage_read(account: str) -> dict:
     """{window: {utilization, resets_at, at}}"""
     try:
-        with open(_USAGE_FILE, encoding="utf-8") as f:
+        with open(_usage_file(account), encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
         return {}
@@ -318,9 +327,9 @@ def _usage_read() -> dict:
     return {k: v for k, v in d.items() if isinstance(v, dict)}
 
 
-def _usage_note(info: dict) -> None:
+def _usage_note(info: dict, account: str) -> None:
     new = {}
-    for name in CLAUDE_MAIN_CAPS:
+    for name in CLAUDE_CAPS[account]:
         w = (info.get("unifiedWindows") or {}).get(name) or {}
         if "utilization" not in w and info.get("rateLimitType") == name and info.get("status") == "rejected":
             w = {"utilization": 1.0, "resetsAt": info.get("resetsAt")}  # rejected without a reading: treat as full
@@ -332,21 +341,21 @@ def _usage_note(info: dict) -> None:
     with _usage_lock:
         try:
             os.makedirs(STATE_DIR, exist_ok=True)
-            tmp = _USAGE_FILE + ".tmp"
+            tmp = _usage_file(account) + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({**_usage_read(), **new}, f)
-            os.replace(tmp, _USAGE_FILE)
+                json.dump({**_usage_read(account), **new}, f)
+            os.replace(tmp, _usage_file(account))
         except OSError:
             pass
 
 
-def claude_main_blocked(now: float | None = None) -> str | None:
-    """The refusal message when the main Claude login is at its 5-hour or weekly cap, else None. With both over,
+def claude_blocked(account: str, now: float | None = None) -> str | None:
+    """The refusal message when a Claude login ("main" or "alt") is at its 5-hour or weekly cap, else None. With both over,
     the one that resets last."""
     now = time.time() if now is None else now
     over = []
-    for name, d in _usage_read().items():
-        label, cap = CLAUDE_MAIN_CAPS.get(name, ("", 1.0))
+    for name, d in _usage_read(account).items():
+        label, cap = CLAUDE_CAPS[account].get(name, ("", 1.0))
         u, reset = float(d.get("utilization") or 0), float(d.get("resets_at") or 0)
         if cap < 1 and u >= cap and not (reset and now >= reset):
             over.append((reset or float("inf"), label, u, cap))
@@ -354,7 +363,7 @@ def claude_main_blocked(now: float | None = None) -> str | None:
         return None
     reset, label, u, cap = max(over)
     when = "the window reset" if reset == float("inf") else time.strftime("%d %b %H:%M UTC", time.gmtime(reset))
-    return f"claude (main login) usage limit cap: {u:.0%} of the {label} window used, cap {cap:.0%}; resets at {when}"
+    return f"claude ({account} login) usage limit cap: {u:.0%} of the {label} window used, cap {cap:.0%}; resets at {when}"
 
 
 def _status_for(msg: str) -> int:
@@ -512,8 +521,8 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
         session_id = str(uuid.uuid4())
     cwd = os.path.join(WORKSPACE_DIR, workspace_id) if (spec.agent and workspace_id) else spec.cwd
     os.makedirs(cwd, exist_ok=True)
-    main_claude = spec.tool == "claude" and spec.account != "alt"
-    if main_claude and (blocked := claude_main_blocked()):
+    claude_login = ("alt" if spec.account == "alt" else "main") if spec.tool == "claude" else None
+    if claude_login and (blocked := claude_blocked(claude_login)):
         yield Result(error=blocked)
         return
     argv, stdin_text, cleanup_path = build_command(spec, prompt, system, session_id, cwd, images)
@@ -643,8 +652,8 @@ async def run_cli(spec: Spec, prompt: str, system: str, session_id: str | None,
                     except json.JSONDecodeError:
                         continue
                     kind = ev.get("type")
-                    if kind == "rate_limit_event" and main_claude:
-                        _usage_note(ev.get("rate_limit_info") or {})
+                    if kind == "rate_limit_event" and claude_login:
+                        _usage_note(ev.get("rate_limit_info") or {}, claude_login)
                     elif kind == "system" and ev.get("session_id"):
                         res.session_id = ev["session_id"]
                     elif kind == "stream_event":
